@@ -4,7 +4,7 @@ use openmls_rust_crypto::OpenMlsRustCrypto;
 use openmls_traits::OpenMlsProvider;
 
 use crate::DEFAULT_CIPHERSUITE;
-use crate::error::{MlsError, Result};
+use crate::error::{Result, ZenohMlsError};
 
 pub struct MlsIdentity {
     credential: BasicCredential,
@@ -16,11 +16,11 @@ impl MlsIdentity {
     pub fn new(provider: &OpenMlsRustCrypto, identity: &[u8]) -> Result<Self> {
         let credential: BasicCredential = BasicCredential::new(identity.to_vec());
         let signature_keys = SignatureKeyPair::new(DEFAULT_CIPHERSUITE.signature_algorithm())
-            .map_err(|e| MlsError::KeyGenerationFailed(Box::new(e)))?;
+            .map_err(|e| ZenohMlsError::KeyGenerationFailed(Box::new(e)))?;
 
         signature_keys
             .store(provider.storage())
-            .map_err(|e| MlsError::StorageFailed(Box::new(e)))?;
+            .map_err(|e| ZenohMlsError::StorageFailed(Box::new(e)))?;
 
         let credential_with_key = CredentialWithKey {
             credential: credential.clone().into(),
@@ -34,7 +34,7 @@ impl MlsIdentity {
                 &signature_keys,
                 credential_with_key,
             )
-            .map_err(|e| MlsError::KeyGenerationFailed(Box::new(e)))?;
+            .map_err(|e| ZenohMlsError::KeyGenerationFailed(Box::new(e)))?;
 
         Ok(Self {
             credential,

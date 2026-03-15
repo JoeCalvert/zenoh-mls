@@ -3,9 +3,9 @@ use std::sync::{Arc, Mutex};
 use openmls::{group::MlsGroup, prelude::SenderRatchetConfiguration};
 use openmls_rust_crypto::OpenMlsRustCrypto;
 use sha2::{Digest, Sha256};
-use zenoh::key_expr::OwnedKeyExpr;
+use zenoh::key_expr::{KeyExpr, OwnedKeyExpr, keyexpr};
 
-use crate::MlsError;
+use crate::ZenohMlsError;
 use crate::error::Result;
 use crate::{DEFAULT_CIPHERSUITE, identity::MlsIdentity};
 
@@ -17,11 +17,18 @@ pub struct ZenohMlsGroup {
 }
 
 impl ZenohMlsGroup {
-    pub fn new(
-        key_expr: OwnedKeyExpr,
+    pub fn new(key_expr: OwnedKeyExpr, group: MlsGroup) -> Result<Self> {
+        Ok(Self {
+            group: Arc::new(Mutex::new(group)),
+            group_id: compute_group_id(&key_expr),
+            key_expr,
+        })
+    }
+
+    pub fn create_mls_group(
         provider: &OpenMlsRustCrypto,
         identity: &MlsIdentity,
-    ) -> Result<Self> {
+    ) -> Result<MlsGroup> {
         let group = MlsGroup::builder()
             .padding_size(100)
             .sender_ratchet_configuration(SenderRatchetConfiguration::new(10, 200))
@@ -32,15 +39,9 @@ impl ZenohMlsGroup {
                 identity.signature_keys(),
                 identity.credential_with_key().clone(),
             )
-            .map_err(|e| MlsError::MlsGroupCreationFailed(Box::new(e)))?;
+            .map_err(|e| ZenohMlsError::MlsGroupCreationFailed(Box::new(e)))?;
 
-        let group_id = hex::encode(&Sha256::digest(key_expr.as_bytes())[..16]);
-
-        Ok(Self {
-            group: Arc::new(Mutex::new(group)),
-            group_id,
-            key_expr,
-        })
+        Ok(group)
     }
 
     pub fn group_id(&self) -> &str {
@@ -50,4 +51,8 @@ impl ZenohMlsGroup {
     pub fn key_expr(&self) -> &OwnedKeyExpr {
         &self.key_expr
     }
+}
+
+pub fn compute_group_id(key_expr: impl AsRef<str>) -> String {
+    hex::encode(&Sha256::digest(key_expr.as_ref().as_bytes())[..16])
 }

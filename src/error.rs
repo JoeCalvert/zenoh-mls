@@ -13,6 +13,9 @@ pub enum MlsError {
 
     #[error("Random generation failed: {0}")]
     RandomGenerationFailed(#[source] Box<dyn std::error::Error + Send + Sync>),
+
+    #[error("MlsGroup creation failed: {0}")]
+    MlsGroupCreationFailed(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
 
 pub type Result<T> = std::result::Result<T, MlsError>;

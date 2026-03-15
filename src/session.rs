@@ -4,10 +4,10 @@ use std::{
 };
 
 use crate::{
-    DEFAULT_CIPHERSUITE,
     error::{MlsError, Result},
+    group::ZenohMlsGroup,
 };
-use openmls::{group::MlsGroup, prelude::SenderRatchetConfiguration};
+use openmls::group::MlsGroup;
 use openmls_rust_crypto::OpenMlsRustCrypto;
 use openmls_traits::OpenMlsProvider;
 use openmls_traits::random::OpenMlsRand;
@@ -22,7 +22,7 @@ pub struct MlsSession {
     inner: Session,
     provider: Arc<OpenMlsRustCrypto>,
     identity: Arc<MlsIdentity>,
-    groups: Arc<Mutex<HashMap<OwnedKeyExpr, Arc<Mutex<MlsGroup>>>>>,
+    groups: Arc<Mutex<HashMap<OwnedKeyExpr, ZenohMlsGroup>>>,
 }
 
 impl MlsSession {
@@ -47,7 +47,8 @@ impl MlsSession {
         })
     }
 
-    async fn get_group(&self, key_expr: &KeyExpr<'_>) -> Result<Arc<Mutex<MlsGroup>>> {
+    async fn join_group(&self, key_expr: &KeyExpr<'_>) -> Result<ZenohMlsGroup> {
+        // If group already exists, join the group
         {
             let groups = self.groups.lock().unwrap();
             if let Some(group) = groups.get(key_expr.as_keyexpr()) {
@@ -55,27 +56,12 @@ impl MlsSession {
             }
         }
 
-        let group = Arc::new(Mutex::new(self.create_group(key_expr).await?));
+        // If group doesn't exist, create it
+        let group = ZenohMlsGroup::new(key_expr.to_owned().into(), &self.provider, &self.identity)?;
         self.groups
             .lock()
             .unwrap()
             .insert(key_expr.to_owned().into(), group.clone());
-
-        Ok(group)
-    }
-
-    async fn create_group(&self, key_expr: &KeyExpr<'_>) -> Result<MlsGroup> {
-        let group = MlsGroup::builder()
-            .padding_size(100)
-            .sender_ratchet_configuration(SenderRatchetConfiguration::new(10, 200))
-            .ciphersuite(DEFAULT_CIPHERSUITE)
-            .use_ratchet_tree_extension(true)
-            .build(
-                self.provider.as_ref(),
-                self.identity.signature_keys(),
-                self.identity.credential_with_key().clone(),
-            )
-            .expect("Unexpected error");
 
         Ok(group)
     }

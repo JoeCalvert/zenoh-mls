@@ -4871,10 +4871,12 @@ dependencies = [
 name = "zenoh-mls"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "openmls",
  "openmls_basic_credential",
  "openmls_rust_crypto",
  "openmls_traits",
+ "sha2",
  "thiserror 2.0.18",
  "zenoh",
 ]

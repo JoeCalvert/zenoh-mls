@@ -1,6 +1,4 @@
-use openmls::prelude::{
-    BasicCredential, CredentialWithKey, KeyPackage, KeyPackageBundle, Signature,
-};
+use openmls::prelude::{BasicCredential, CredentialWithKey, KeyPackage, KeyPackageBundle};
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_rust_crypto::OpenMlsRustCrypto;
 use openmls_traits::OpenMlsProvider;

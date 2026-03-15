@@ -1,6 +1,5 @@
 use std::{
     collections::HashMap,
-    fmt::format,
     sync::{Arc, Mutex},
 };
 
@@ -30,18 +29,14 @@ pub struct MlsSession {
 }
 
 impl MlsSession {
-    pub async fn open(config: Config) -> Result<Self> {
+    pub async fn open(config: Config, identity: &[u8]) -> Result<Self> {
         let inner = zenoh::open(config)
             .await
             .map_err(|e| ZenohMlsError::ZenohSessionFailed(e.into()))?;
 
         let provider = Arc::new(OpenMlsRustCrypto::default());
-        let identity_bytes = provider
-            .rand()
-            .random_vec(32)
-            .map_err(|e| ZenohMlsError::RandomGenerationFailed(Box::new(e)))?;
 
-        let identity = Arc::new(MlsIdentity::new(provider.as_ref(), &identity_bytes)?);
+        let identity = Arc::new(MlsIdentity::new(provider.as_ref(), &identity)?);
 
         Ok(Self {
             inner,
@@ -56,6 +51,11 @@ impl MlsSession {
         // just return the group
         {
             let groups = self.groups.lock().unwrap();
+            let groups = match self.groups.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+
             if let Some(group) = groups.get(key_expr.as_keyexpr()) {
                 return Ok(group.clone());
             }
@@ -78,6 +78,10 @@ impl MlsSession {
                 let mls_group = self.join_group_from_welcome(welcome).await?;
 
                 let group = ZenohMlsGroup::new(key_expr.to_owned().into(), mls_group)?;
+                self.groups
+                    .lock()
+                    .unwrap()
+                    .insert(key_expr.to_owned().into(), group.clone());
                 return Ok(group);
             }
         }
@@ -140,7 +144,7 @@ impl MlsSession {
 
         let (mls_message, _remaining): (MlsMessageIn, &[u8]) =
             MlsMessageIn::tls_deserialize_bytes(&welcome_bytes)
-                .map_err(|e| ZenohMlsError::ZenohError(e.into()))?;
+                .map_err(|e| ZenohMlsError::SerializationError(e.into()))?;
 
         let welcome = match mls_message.extract() {
             MlsMessageBodyIn::Welcome(welcome) => welcome,

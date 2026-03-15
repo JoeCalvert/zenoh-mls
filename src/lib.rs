@@ -2,6 +2,7 @@ use openmls::prelude::Ciphersuite;
 
 mod error;
 mod identity;
+mod session;
 
 // TODO: Make the ciphersuite configurable
 const DEFAULT_CIPHERSUITE: Ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519;

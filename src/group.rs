@@ -51,6 +51,10 @@ impl ZenohMlsGroup {
     pub fn key_expr(&self) -> &OwnedKeyExpr {
         &self.key_expr
     }
+
+    pub fn inner(&self) -> &Arc<Mutex<MlsGroup>> {
+        &self.group
+    }
 }
 
 pub fn compute_group_id(key_expr: impl AsRef<str>) -> String {

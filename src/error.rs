@@ -28,6 +28,9 @@ pub enum ZenohMlsError {
 
     #[error("Serialization error: {0}")]
     SerializationError(#[source] Box<dyn std::error::Error + Send + Sync>),
+
+    #[error("Group not found: {0}")]
+    GroupNotFound(String),
 }
 
 pub type Result<T> = std::result::Result<T, ZenohMlsError>;

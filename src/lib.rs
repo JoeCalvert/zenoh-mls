@@ -1,5 +1,6 @@
 use openmls::prelude::Ciphersuite;
 
+mod config;
 mod error;
 mod group;
 mod identity;

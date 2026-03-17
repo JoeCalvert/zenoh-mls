@@ -3,6 +3,7 @@ use openmls::prelude::Ciphersuite;
 mod config;
 mod error;
 mod group;
+mod group_manager;
 mod group_worker;
 mod identity;
 mod session;

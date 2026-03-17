@@ -14,7 +14,7 @@ pub struct GroupWorker {
     task_handle: JoinHandle<()>,
 }
 
-// GroupWorker monitors commits on a given key expression and updated MlsGroups accordingly
+// GroupWorker monitors commits on a given group and updates local MlsGroups accordingly
 impl GroupWorker {
     pub async fn spawn(session: MlsSession, key_expr: KeyExpr<'_>) -> Result<Self> {
         let group = session

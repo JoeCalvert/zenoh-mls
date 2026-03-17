@@ -26,12 +26,12 @@ use zenoh::{
     sample::Sample,
 };
 
+#[derive(Clone)]
 pub struct MlsSession {
-    pub zenoh_session: Session,
-    provider: Arc<OpenMlsRustCrypto>,
-    identity: Arc<MlsIdentity>,
-    groups: Arc<Mutex<HashMap<OwnedKeyExpr, ZenohMlsGroup>>>,
-    task_handles: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    pub inner: Arc<Session>,
+    pub provider: Arc<OpenMlsRustCrypto>,
+    pub identity: Arc<MlsIdentity>,
+    pub groups: Arc<Mutex<HashMap<OwnedKeyExpr, ZenohMlsGroup>>>,
 }
 
 impl MlsSession {
@@ -43,11 +43,10 @@ impl MlsSession {
         let identity = Arc::new(MlsIdentity::new(provider.as_ref(), &config.mls_identity)?);
 
         let session = Self {
-            zenoh_session,
+            inner: Arc::new(zenoh_session),
             provider,
             identity,
             groups: Arc::new(Mutex::new(HashMap::new())),
-            task_handles: Mutex::new(Vec::new()),
         };
 
         /*
@@ -86,7 +85,7 @@ impl MlsSession {
 
     async fn group_exists(&self, key_expr: &KeyExpr<'_>) -> Result<bool> {
         let replies = self
-            .zenoh_session
+            .inner
             .get(format!("mls/groups/{}", compute_group_id(key_expr)))
             .await
             .map_err(|e| ZenohMlsError::ZenohError(e.into()))?;
@@ -131,7 +130,7 @@ impl MlsSession {
             .tls_serialize_detached()
             .map_err(|e| ZenohMlsError::SerializationError(e.into()))?;
 
-        self.zenoh_session
+        self.inner
             .put(format!("{0}/mls/kp", key_expr.as_str()), key_package_bytes)
             .encoding(Encoding::APPLICATION_OCTET_STREAM)
             .await
@@ -142,7 +141,7 @@ impl MlsSession {
 
     async fn wait_for_welcome(&self, key_expr: &KeyExpr<'_>) -> Result<Welcome> {
         let sub = self
-            .zenoh_session
+            .inner
             .declare_subscriber(format!("{0}/mls/welcome", key_expr.as_str()))
             .await
             .map_err(|e| ZenohMlsError::ZenohError(e.into()))?;
@@ -167,7 +166,7 @@ impl MlsSession {
             }
         };
 
-        self.zenoh_session
+        self.inner
             .undeclare(sub)
             .await
             .map_err(|e| ZenohMlsError::ZenohError(e.into()))?;
@@ -185,12 +184,12 @@ impl MlsSession {
             .clone();
 
         let sub = self
-            .zenoh_session
+            .inner
             .declare_subscriber(format!("{}/mls/kp", key_expr.as_str()))
             .await
             .map_err(|e| ZenohMlsError::ZenohError(e.into()))?;
 
-        let session = self.zenoh_session.clone();
+        let session = self.inner.clone();
         let provider = self.provider.clone();
         let identity = self.identity.clone();
 
@@ -277,89 +276,5 @@ impl MlsSession {
             .encoding(Encoding::APPLICATION_OCTET_STREAM)
             .await
             .map_err(|e| ZenohMlsError::ZenohError(e.into()))
-    }
-
-    async fn process_commits(&self, key_expr: OwnedKeyExpr) -> Result<()> {
-        let group = self
-            .groups
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&key_expr)
-            .ok_or(ZenohMlsError::GroupNotFound(key_expr.to_string()))?
-            .clone();
-
-        let sub = self
-            .zenoh_session
-            .declare_subscriber(format!("{}/mls/commits", key_expr.as_str()))
-            .await
-            .map_err(|e| ZenohMlsError::ZenohError(e.into()))?;
-
-        let provider = self.provider.clone();
-
-        let handle = tokio::spawn(async move {
-            while let Ok(sample) = sub.recv_async().await {
-                if let Err(e) = Self::process_commit(&provider, &group, sample).await {
-                    eprintln!("Failed to process commit: {e}");
-                }
-            }
-        });
-
-        self.task_handles.lock().unwrap().push(handle);
-        Ok(())
-    }
-
-    fn process_commit(
-        provider: &OpenMlsRustCrypto,
-        group: &ZenohMlsGroup,
-        sample: Sample,
-    ) -> Result<()> {
-        let mls_message = MlsMessageIn::tls_deserialize_exact(&sample.payload().to_bytes())
-            .map_err(|e| ZenohMlsError::SerializationError(e.into()))?;
-
-        let protocol_message = mls_message
-            .try_into_protocol_message()
-            .map_err(|e| ZenohMlsError::SerializationError(e.into()))?;
-
-        let mut mls_group = group.inner().lock().unwrap_or_else(|e| e.into_inner());
-
-        let own_leaf_index = mls_group.own_leaf_index();
-
-        if let ProtocolMessage::PublicMessage(ref public_message) = protocol_message {
-            if public_message.sender() == &Sender::Member(own_leaf_index) {
-                return Ok(());
-            }
-        }
-
-        let processed_message = mls_group
-            .process_message(provider, protocol_message)
-            .map_err(|e| ZenohMlsError::MlsGroupJoinFailed(Box::new(e)))?;
-
-        match processed_message.into_content() {
-            ProcessedMessageContent::StagedCommitMessage(commit) => mls_group
-                .merge_staged_commit(provider, *commit)
-                .map_err(|e| ZenohMlsError::MlsGroupJoinFailed(Box::new(e))),
-            _ => Err(ZenohMlsError::UnexpectedMlsMessageType(
-                "Expected StagedCommitMessage".to_string(),
-            )),
-        }
-    }
-
-    pub async fn shutdown(&self) {
-        let handles: Vec<_> = self.task_handles.lock().unwrap().drain(..).collect();
-        for handle in handles {
-            match handle.await {
-                Ok(()) => {}
-                Err(e) => eprintln!("Task failed: {e}"),
-            }
-        }
-    }
-}
-
-impl Drop for MlsSession {
-    fn drop(&mut self) {
-        let handles: Vec<_> = self.task_handles.lock().unwrap().drain(..).collect();
-        for handle in handles {
-            handle.abort();
-        }
     }
 }

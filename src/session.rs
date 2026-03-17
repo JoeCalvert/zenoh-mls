@@ -10,7 +10,7 @@ use crate::{
     identity::MlsIdentity,
 };
 use openmls::{
-    group::{MlsGroup, MlsGroupJoinConfig, StagedWelcome},
+    group::{MlsGroupJoinConfig, StagedWelcome},
     prelude::{
         DeserializeBytes, KeyPackage, KeyPackageIn, MlsMessageBodyIn, MlsMessageIn, MlsMessageOut,
         ProcessedMessageContent, ProtocolMessage, ProtocolVersion, Sender, Welcome,
@@ -20,14 +20,14 @@ use openmls::{
 use openmls_rust_crypto::OpenMlsRustCrypto;
 use openmls_traits::OpenMlsProvider;
 use zenoh::{
-    Config, Session,
+    Session,
     bytes::Encoding,
     key_expr::{KeyExpr, OwnedKeyExpr},
     sample::Sample,
 };
 
 pub struct MlsSession {
-    zenoh_session: Session,
+    pub zenoh_session: Session,
     provider: Arc<OpenMlsRustCrypto>,
     identity: Arc<MlsIdentity>,
     groups: Arc<Mutex<HashMap<OwnedKeyExpr, ZenohMlsGroup>>>,
@@ -79,7 +79,7 @@ impl MlsSession {
         }
     }
 
-    fn get_group(&self, key_expr: &KeyExpr<'_>) -> Option<ZenohMlsGroup> {
+    pub fn get_group(&self, key_expr: &KeyExpr<'_>) -> Option<ZenohMlsGroup> {
         let groups = self.groups.lock().unwrap_or_else(|e| e.into_inner());
         groups.get(key_expr.as_keyexpr()).cloned()
     }

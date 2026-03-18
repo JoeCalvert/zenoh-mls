@@ -92,13 +92,10 @@ impl GroupManager {
         group: &ZenohMlsGroup,
         key_package: KeyPackage,
     ) -> Result<(MlsMessageOut, MlsMessageOut)> {
-        let mut mls_group = group.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let (commit, welcome, _) = mls_group
-            .add_members(provider, &identity.signature_keys, &[key_package])
-            .map_err(|e| ZenohMlsError::MlsGroupJoinFailed(Box::new(e)))?;
-        mls_group
-            .merge_pending_commit(provider)
-            .map_err(|e| ZenohMlsError::MlsGroupJoinFailed(Box::new(e)))?;
+        let (commit, welcome, group_info) =
+            group.add_members(provider, &identity.signature_keys, &[key_package])?;
+
+        group.merge_pending_commit(provider)?;
         Ok((commit, welcome))
     }
 

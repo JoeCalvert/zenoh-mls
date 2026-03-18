@@ -74,16 +74,11 @@ impl MlsSession {
                 key_expr
             )))?;
 
-        let encrypted_payload = group
-            .inner
-            .lock()
-            .unwrap()
-            .create_message(
-                self.provider.as_ref(),
-                &self.identity.signature_keys,
-                payload.into().to_bytes().as_ref(),
-            )
-            .map_err(|e| ZenohMlsError::OpenMlsCreateMessageError(e.into()))?;
+        let encrypted_payload = group.create_message(
+            &self.provider,
+            &self.identity.signature_keys,
+            payload.into().to_bytes().as_ref(),
+        )?;
 
         let encrypted_payload_bytes = encrypted_payload
             .tls_serialize_detached()

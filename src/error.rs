@@ -1,4 +1,5 @@
-use openmls::group::CreateMessageError;
+use openmls::group::{CreateMessageError, ProcessMessageError};
+use openmls_rust_crypto::MemoryStorageError;
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -34,7 +35,10 @@ pub enum ZenohMlsError {
     GroupNotFound(String),
 
     #[error("Message creation error: {0}")]
-    OpenMlsCreateMessageError(#[source] CreateMessageError),
+    MlsCreateMessageError(#[source] CreateMessageError),
+
+    #[error("Message creation error: {0}")]
+    MlsProcessMessageError(#[source] ProcessMessageError<MemoryStorageError>),
 }
 
 pub type Result<T> = std::result::Result<T, ZenohMlsError>;

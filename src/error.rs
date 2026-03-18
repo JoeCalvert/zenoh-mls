@@ -1,3 +1,4 @@
+use openmls::group::CreateMessageError;
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -31,6 +32,9 @@ pub enum ZenohMlsError {
 
     #[error("Group not found: {0}")]
     GroupNotFound(String),
+
+    #[error("Message creation error: {0}")]
+    OpenMlsCreateMessageError(#[source] CreateMessageError),
 }
 
 pub type Result<T> = std::result::Result<T, ZenohMlsError>;

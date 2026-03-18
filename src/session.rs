@@ -16,7 +16,7 @@ use openmls::{
 use openmls_rust_crypto::OpenMlsRustCrypto;
 use zenoh::{
     Session,
-    bytes::Encoding,
+    bytes::{Encoding, ZBytes},
     key_expr::{KeyExpr, OwnedKeyExpr},
     pubsub::Publisher,
 };
@@ -64,6 +64,38 @@ impl MlsSession {
             .map_err(|e| ZenohMlsError::ZenohError(e.into()))?;
 
         Ok(publisher)
+    }
+
+    async fn put(&self, key_expr: KeyExpr<'_>, payload: impl Into<ZBytes>) -> Result<()> {
+        let group = self
+            .get_group(&key_expr)
+            .ok_or(ZenohMlsError::GroupNotFound(format!(
+                "Group {} not found.",
+                key_expr
+            )))?;
+
+        let encrypted_payload = group
+            .inner
+            .lock()
+            .unwrap()
+            .create_message(
+                self.provider.as_ref(),
+                &self.identity.signature_keys,
+                payload.into().to_bytes().as_ref(),
+            )
+            .map_err(|e| ZenohMlsError::OpenMlsCreateMessageError(e.into()))?;
+
+        let encrypted_payload_bytes = encrypted_payload
+            .tls_serialize_detached()
+            .map_err(|e| ZenohMlsError::SerializationError(e.into()))?;
+
+        self.inner
+            .put(&key_expr, encrypted_payload_bytes)
+            .encoding(Encoding::APPLICATION_OCTET_STREAM)
+            .await
+            .map_err(|e| ZenohMlsError::ZenohError(e.into()))?;
+
+        Ok(())
     }
 
     async fn join_or_create_group(&self, key_expr: &KeyExpr<'_>) -> Result<ZenohMlsGroup> {

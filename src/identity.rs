@@ -7,9 +7,9 @@ use crate::DEFAULT_CIPHERSUITE;
 use crate::error::{Result, ZenohMlsError};
 
 pub struct MlsIdentity {
-    credential: BasicCredential,
-    signature_keys: SignatureKeyPair,
-    key_package: KeyPackageBundle,
+    pub credential: BasicCredential,
+    pub signature_keys: SignatureKeyPair,
+    pub key_package: KeyPackageBundle,
 }
 
 impl MlsIdentity {
@@ -48,13 +48,5 @@ impl MlsIdentity {
             credential: self.credential.clone().into(),
             signature_key: self.signature_keys.public().into(),
         }
-    }
-
-    pub fn signature_keys(&self) -> &SignatureKeyPair {
-        &self.signature_keys
-    }
-
-    pub fn key_package(&self) -> &KeyPackage {
-        self.key_package.key_package()
     }
 }

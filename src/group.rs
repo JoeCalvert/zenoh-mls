@@ -11,15 +11,15 @@ use crate::{DEFAULT_CIPHERSUITE, identity::MlsIdentity};
 
 #[derive(Clone)]
 pub struct ZenohMlsGroup {
-    group: Arc<Mutex<MlsGroup>>,
-    group_id: String,
-    key_expr: OwnedKeyExpr,
+    pub inner: Arc<Mutex<MlsGroup>>,
+    pub group_id: String,
+    pub key_expr: OwnedKeyExpr,
 }
 
 impl ZenohMlsGroup {
     pub fn new(key_expr: OwnedKeyExpr, group: MlsGroup) -> Result<Self> {
         Ok(Self {
-            group: Arc::new(Mutex::new(group)),
+            inner: Arc::new(Mutex::new(group)),
             group_id: compute_group_id(&key_expr),
             key_expr,
         })
@@ -36,24 +36,12 @@ impl ZenohMlsGroup {
             .use_ratchet_tree_extension(true)
             .build(
                 provider,
-                identity.signature_keys(),
+                &identity.signature_keys,
                 identity.credential_with_key().clone(),
             )
             .map_err(|e| ZenohMlsError::MlsGroupCreationFailed(Box::new(e)))?;
 
         Ok(group)
-    }
-
-    pub fn group_id(&self) -> &str {
-        &self.group_id
-    }
-
-    pub fn key_expr(&self) -> &OwnedKeyExpr {
-        &self.key_expr
-    }
-
-    pub fn inner(&self) -> &Arc<Mutex<MlsGroup>> {
-        &self.group
     }
 }
 

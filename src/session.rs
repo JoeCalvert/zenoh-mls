@@ -18,6 +18,7 @@ use zenoh::{
     Session,
     bytes::Encoding,
     key_expr::{KeyExpr, OwnedKeyExpr},
+    pubsub::Publisher,
 };
 
 #[derive(Clone)]
@@ -30,14 +31,14 @@ pub struct MlsSession {
 
 impl MlsSession {
     pub async fn open(config: MlsConfig) -> Result<Self> {
-        let zenoh_session = zenoh::open(config.zenoh_config)
+        let session = zenoh::open(config.zenoh_config)
             .await
             .map_err(|e| ZenohMlsError::ZenohSessionFailed(e.into()))?;
         let provider = Arc::new(OpenMlsRustCrypto::default());
         let identity = Arc::new(MlsIdentity::new(provider.as_ref(), &config.mls_identity)?);
 
         let session = Self {
-            inner: Arc::new(zenoh_session),
+            inner: Arc::new(session),
             provider,
             identity,
             groups: Arc::new(Mutex::new(HashMap::new())),
@@ -51,6 +52,18 @@ impl MlsSession {
          */
 
         Ok(session)
+    }
+
+    async fn declare_publisher<'a>(&'a self, key_expr: &'a KeyExpr<'_>) -> Result<Publisher<'a>> {
+        self.join_or_create_group(key_expr).await?;
+
+        let publisher = self
+            .inner
+            .declare_publisher(key_expr)
+            .await
+            .map_err(|e| ZenohMlsError::ZenohError(e.into()))?;
+
+        Ok(publisher)
     }
 
     async fn join_or_create_group(&self, key_expr: &KeyExpr<'_>) -> Result<ZenohMlsGroup> {
@@ -120,6 +133,7 @@ impl MlsSession {
     async fn put_key_package(&self, key_expr: &KeyExpr<'_>) -> Result<()> {
         let key_package_bytes = self
             .identity
+            .key_package
             .key_package()
             .tls_serialize_detached()
             .map_err(|e| ZenohMlsError::SerializationError(e.into()))?;

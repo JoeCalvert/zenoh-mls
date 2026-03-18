@@ -26,7 +26,7 @@ impl GroupWorker {
 
         let sub = session
             .inner
-            .declare_subscriber(format!("{}/mls/commits", group.key_expr().as_str()))
+            .declare_subscriber(format!("{}/mls/commits", group.key_expr.as_str()))
             .await
             .map_err(|e| ZenohMlsError::ZenohError(e.into()))?; // TODO: Fix error type
 
@@ -53,7 +53,7 @@ impl GroupWorker {
             .try_into_protocol_message()
             .map_err(|e| ZenohMlsError::SerializationError(e.into()))?;
 
-        let mut mls_group = group.inner().lock().unwrap_or_else(|e| e.into_inner());
+        let mut mls_group = group.inner.lock().unwrap_or_else(|e| e.into_inner());
 
         let own_leaf_index = mls_group.own_leaf_index();
 

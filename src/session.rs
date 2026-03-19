@@ -1,9 +1,8 @@
 use std::{collections::HashMap, sync::Arc};
 
+use crate::error::{Error, Result};
 use crate::{
-    MlsError, ZenohError,
     config::MlsConfig,
-    error::Result,
     group::{ZenohMlsGroup, compute_group_id},
     identity::MlsIdentity,
     subscriber::MlsSubscriber,
@@ -31,9 +30,7 @@ pub struct MlsSession {
 
 impl MlsSession {
     pub async fn open(config: MlsConfig) -> Result<Self> {
-        let session = zenoh::open(config.zenoh_config)
-            .await
-            .map_err(|e| ZenohError::OpenSessionError(e.into()))?;
+        let session = zenoh::open(config.zenoh_config).await?;
         let provider = Arc::new(OpenMlsRustCrypto::default());
         let identity = Arc::new(MlsIdentity::new(provider.as_ref(), &config.mls_identity)?);
 
@@ -81,11 +78,7 @@ impl MlsSession {
     ) -> Result<Publisher<'a>> {
         self.join_or_create_group(key_expr).await?;
 
-        let publisher = self
-            .inner
-            .declare_publisher(key_expr)
-            .await
-            .map_err(|e| ZenohError::DeclarePubError(e.into()))?;
+        let publisher = self.inner.declare_publisher(key_expr).await?;
 
         Ok(publisher)
     }
@@ -93,11 +86,7 @@ impl MlsSession {
     pub async fn declare_subscriber(&self, key_expr: &KeyExpr<'_>) -> Result<MlsSubscriber> {
         let group = self.join_or_create_group(key_expr).await?;
 
-        let subscriber = self
-            .inner
-            .declare_subscriber(key_expr)
-            .await
-            .map_err(|e| ZenohError::DeclarePubError(e.into()))?;
+        let subscriber = self.inner.declare_subscriber(key_expr).await?;
 
         Ok(MlsSubscriber::new(subscriber, group, self.provider.clone()))
     }
@@ -106,7 +95,7 @@ impl MlsSession {
         let group = self
             .get_group(&key_expr)
             .await
-            .ok_or(MlsError::GroupNotFound(format!(
+            .ok_or(Error::GroupNotFound(format!(
                 "Group {} not found.",
                 key_expr
             )))?;
@@ -121,13 +110,12 @@ impl MlsSession {
 
         let encrypted_payload_bytes = encrypted_payload
             .tls_serialize_detached()
-            .map_err(|e| MlsError::TlsSerializationError(e.into()))?;
+            .map_err(|e| Error::TlsSerialization(e))?;
 
         self.inner
             .put(&key_expr, encrypted_payload_bytes)
             .encoding(Encoding::APPLICATION_OCTET_STREAM)
-            .await
-            .map_err(|e| ZenohError::PutError(e.into()))?;
+            .await?;
 
         Ok(())
     }
@@ -155,8 +143,7 @@ impl MlsSession {
         let replies = self
             .inner
             .get(format!("mls/groups/{}", compute_group_id(key_expr)))
-            .await
-            .map_err(|e| ZenohError::GetError(e.into()))?;
+            .await?;
 
         while let Ok(reply) = replies.recv_async().await {
             if reply.result().is_ok() {
@@ -176,12 +163,11 @@ impl MlsSession {
             &MlsGroupJoinConfig::default(),
             welcome,
             None,
-        )
-        .map_err(|e| MlsError::NewStagedWelcomeError(e))?;
+        )?;
 
         let mls_group = staged_welcome
             .into_group(self.provider.as_ref())
-            .map_err(|e| MlsError::GroupFromStagedWelcomeError(e))?;
+            .map_err(Error::GroupFromStagedWelcome)?;
 
         let group = ZenohMlsGroup::new(key_expr.to_owned().into(), mls_group)?;
         self.groups
@@ -197,13 +183,12 @@ impl MlsSession {
             .key_package
             .key_package()
             .tls_serialize_detached()
-            .map_err(|e| MlsError::TlsSerializationError(e.into()))?;
+            .map_err(|e| Error::TlsSerialization(e))?;
 
         self.inner
             .put(format!("{0}/mls/kp", key_expr.as_str()), key_package_bytes)
             .encoding(Encoding::APPLICATION_OCTET_STREAM)
-            .await
-            .map_err(|e| ZenohError::PutError(e.into()))?;
+            .await?;
 
         Ok(())
     }
@@ -212,34 +197,26 @@ impl MlsSession {
         let sub = self
             .inner
             .declare_subscriber(format!("{0}/mls/welcome", key_expr.as_str()))
-            .await
-            .map_err(|e| ZenohError::DeclareSubError(e.into()))?;
+            .await?;
 
-        let welcome_sample = sub
-            .recv_async()
-            .await
-            .map_err(|e| ZenohError::RecvAsyncError(e.into()))?;
+        let welcome_sample = sub.recv_async().await?;
         let welcome_bytes = welcome_sample.payload().to_bytes();
 
         let (mls_message, _remaining): (MlsMessageIn, &[u8]) =
             MlsMessageIn::tls_deserialize_bytes(&welcome_bytes)
-                .map_err(|e| MlsError::TlsDeserializationError(e.into()))?;
+                .map_err(|e| Error::TlsDeserialization(e))?;
 
         let welcome = match mls_message.extract() {
             MlsMessageBodyIn::Welcome(welcome) => welcome,
             other => {
-                return Err(MlsError::UnexpectedMessageType(format!(
+                return Err(Error::UnexpectedMessageType(format!(
                     "Expected Welcome, got {:?}",
                     std::any::type_name_of_val(&other)
-                ))
-                .into());
+                )));
             }
         };
 
-        self.inner
-            .undeclare(sub)
-            .await
-            .map_err(|e| ZenohError::UndeclareError(e.into()))?;
+        self.inner.undeclare(sub).await?;
 
         Ok(welcome)
     }

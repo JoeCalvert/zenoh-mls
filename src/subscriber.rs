@@ -4,11 +4,8 @@ use openmls::prelude::ProcessedMessageContent;
 use openmls_rust_crypto::OpenMlsRustCrypto;
 use zenoh::{handlers::fifo, pubsub::Subscriber, sample::Sample};
 
-use crate::{
-    ZenohError,
-    error::Result,
-    group::ZenohMlsGroup,
-};
+use crate::error::{Error, Result};
+use crate::group::ZenohMlsGroup;
 
 pub struct MlsSubscriber {
     inner: Subscriber<fifo::FifoChannelHandler<Sample>>,
@@ -34,7 +31,7 @@ impl MlsSubscriber {
             .inner
             .recv_async()
             .await
-            .map_err(|e| ZenohError::RecvAsyncError(zenoh::Error::from(e.to_string())))?;
+            .map_err(|e| Error::ZenohRecvAsync(e.into()))?;
 
         let processed_message = self
             .group

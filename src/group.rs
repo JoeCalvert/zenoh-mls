@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
-use crate::MlsError;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::{DEFAULT_CIPHERSUITE, identity::MlsIdentity};
 use openmls::group::StagedCommit;
 use openmls::prelude::group_info::GroupInfo;
@@ -45,8 +44,7 @@ impl ZenohMlsGroup {
                 provider,
                 &identity.signature_keys,
                 identity.credential_with_key().clone(),
-            )
-            .map_err(MlsError::from)?;
+            )?;
 
         Ok(group)
     }
@@ -58,9 +56,7 @@ impl ZenohMlsGroup {
         message: &[u8],
     ) -> Result<MlsMessageOut> {
         let mut group = self.inner.write().await;
-        Ok(group
-            .create_message(provider, signer, message)
-            .map_err(MlsError::from)?)
+        Ok(group.create_message(provider, signer, message)?)
     }
 
     pub async fn process_message(
@@ -69,22 +65,20 @@ impl ZenohMlsGroup {
         message: &[u8],
     ) -> Result<ProcessedMessage> {
         let mls_message = MlsMessageIn::tls_deserialize_exact(message)
-            .map_err(|e| MlsError::TlsDeserializationError(e.into()))?;
+            .map_err(|e| Error::TlsDeserialization(e))?;
 
         let protocol_message = match mls_message.extract() {
             MlsMessageBodyIn::PrivateMessage(m) => ProtocolMessage::from(m),
             MlsMessageBodyIn::PublicMessage(m) => ProtocolMessage::from(m),
             _ => {
-                return Err(MlsError::UnexpectedMessageType(
+                return Err(Error::UnexpectedMessageType(
                     "Expected application message".to_string(),
-                ).into());
+                ));
             }
         };
 
         let mut group = self.inner.write().await;
-        Ok(group
-            .process_message(provider, protocol_message)
-            .map_err(MlsError::from)?)
+        Ok(group.process_message(provider, protocol_message)?)
     }
 
     pub async fn add_members(
@@ -94,18 +88,14 @@ impl ZenohMlsGroup {
         key_package: &[KeyPackage],
     ) -> Result<(MlsMessageOut, MlsMessageOut, Option<GroupInfo>)> {
         let mut group = self.inner.write().await;
-        let (commit, welcome, group_info) = group
-            .add_members(provider, signer, key_package)
-            .map_err(|e| MlsError::AddMemberError(e.into()))?;
+        let (commit, welcome, group_info) = group.add_members(provider, signer, key_package)?;
 
         Ok((commit, welcome, group_info))
     }
 
     pub async fn merge_pending_commit(&self, provider: &OpenMlsRustCrypto) -> Result<()> {
         let mut group = self.inner.write().await;
-        Ok(group
-            .merge_pending_commit(provider)
-            .map_err(MlsError::from)?)
+        Ok(group.merge_pending_commit(provider)?)
     }
 
     pub async fn merge_staged_commit(
@@ -114,9 +104,7 @@ impl ZenohMlsGroup {
         commit: StagedCommit,
     ) -> Result<()> {
         let mut group = self.inner.write().await;
-        Ok(group
-            .merge_staged_commit(provider, commit)
-            .map_err(MlsError::from)?)
+        Ok(group.merge_staged_commit(provider, commit)?)
     }
 
     pub fn key_expr(&self) -> &keyexpr {

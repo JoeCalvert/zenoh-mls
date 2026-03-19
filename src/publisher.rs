@@ -7,7 +7,8 @@ use zenoh::{
     pubsub::Publisher,
 };
 
-use crate::{MlsError, ZenohError, error::Result, group::ZenohMlsGroup, identity::MlsIdentity};
+use crate::error::{Error, Result};
+use crate::{group::ZenohMlsGroup, identity::MlsIdentity};
 
 pub struct MlsPublisher<'a> {
     inner: Publisher<'a>,
@@ -43,13 +44,12 @@ impl<'a> MlsPublisher<'a> {
 
         let encrypted_payload_bytes = encrypted_payload
             .tls_serialize_detached()
-            .map_err(|e| MlsError::TlsSerializationError(e.into()))?;
+            .map_err(|e| Error::TlsSerialization(e))?;
 
         self.inner
             .put(encrypted_payload_bytes)
             .encoding(Encoding::APPLICATION_OCTET_STREAM)
-            .await
-            .map_err(|e| ZenohError::PutError(e.into()))?;
+            .await?;
 
         Ok(())
     }

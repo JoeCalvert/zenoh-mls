@@ -5,10 +5,9 @@ use tokio::task::JoinHandle;
 use zenoh::key_expr::KeyExpr;
 use zenoh::sample::Sample;
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::group::ZenohMlsGroup;
 use crate::session::MlsSession;
-use crate::{MlsError, ZenohError};
 
 pub struct GroupWorker {
     task_handle: JoinHandle<()>,
@@ -20,7 +19,7 @@ impl GroupWorker {
         let group = session
             .get_group(&key_expr)
             .await
-            .ok_or(MlsError::GroupNotFound(format!(
+            .ok_or(Error::GroupNotFound(format!(
                 "Group {} not found.",
                 key_expr
             )))?;
@@ -28,8 +27,7 @@ impl GroupWorker {
         let sub = session
             .inner()
             .declare_subscriber(format!("{}/mls/commits", group.key_expr().as_str()))
-            .await
-            .map_err(|e| ZenohError::DeclareSubError(e.into()))?;
+            .await?;
 
         let task_handle = tokio::spawn(async move {
             while let Ok(sample) = sub.recv_async().await {
@@ -49,10 +47,10 @@ impl GroupWorker {
     ) -> Result<()> {
         let payload = sample.payload().to_bytes();
         let mls_message = MlsMessageIn::tls_deserialize_exact(&payload)
-            .map_err(|e| MlsError::TlsDeserializationError(e.into()))?;
+            .map_err(|e| Error::TlsDeserialization(e))?;
         let protocol_message = mls_message
             .try_into_protocol_message()
-            .map_err(|e| MlsError::ProtocolMessageError(e.into()))?;
+            .map_err(|e| Error::ProtocolMessage(e))?;
 
         let own_leaf_index = group.own_leaf_index().await;
         if let ProtocolMessage::PublicMessage(ref public_message) = protocol_message {
@@ -67,9 +65,9 @@ impl GroupWorker {
             ProcessedMessageContent::StagedCommitMessage(commit) => {
                 group.merge_staged_commit(provider, *commit).await
             }
-            _ => Err(
-                MlsError::UnexpectedMessageType("Expected StagedCommitMessage".to_string()).into(),
-            ),
+            _ => Err(Error::UnexpectedMessageType(
+                "Expected StagedCommitMessage".to_string(),
+            )),
         }
     }
 }

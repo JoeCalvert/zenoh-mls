@@ -1,4 +1,5 @@
-use crate::error::{Result, ZenohMlsError};
+use crate::ZenohError;
+use crate::error::{MlsError, Result};
 use crate::identity::MlsIdentity;
 use openmls::prelude::tls_codec::Serialize;
 use openmls::prelude::{
@@ -24,15 +25,15 @@ pub struct GroupManager {
 // and reacts accordingly
 impl GroupManager {
     pub async fn spawn(session: MlsSession, key_expr: OwnedKeyExpr) -> Result<Self> {
-        let group =
+        let _group =
             session
                 .get_group(&KeyExpr::from(&key_expr))
-                .ok_or(ZenohMlsError::GroupNotFound(format!(
+                .ok_or(MlsError::GroupNotFound(format!(
                     "Group {} not found.",
                     key_expr
                 )))?;
 
-        let mut task_handles = Vec::new();
+        let task_handles = Vec::new();
 
         // handles.push(Self::spawn_join_handler)
         // handles.push(Self::spawn_leave_handler)
@@ -49,7 +50,7 @@ impl GroupManager {
             .inner
             .declare_subscriber(format!("{}/mls/kp", key_expr))
             .await
-            .map_err(|e| ZenohMlsError::ZenohError(e.into()))?;
+            .map_err(|e| ZenohError::DeclareSubError(e.into()))?;
 
         let session = session.clone();
         let group = group.clone();
@@ -81,10 +82,10 @@ impl GroupManager {
 
     fn deserialize_key_package(provider: &OpenMlsRustCrypto, sample: Sample) -> Result<KeyPackage> {
         let keypackage_in = KeyPackageIn::tls_deserialize_exact_bytes(&sample.payload().to_bytes())
-            .map_err(|e| ZenohMlsError::SerializationError(e.into()))?;
-        keypackage_in
+            .map_err(|e| MlsError::TlsDeserializationError(e.into()))?;
+        Ok(keypackage_in
             .validate(provider.crypto(), ProtocolVersion::Mls10)
-            .map_err(|e| ZenohMlsError::SerializationError(e.into()))
+            .map_err(MlsError::from)?)
     }
 
     async fn add_to_local_group(
@@ -108,12 +109,12 @@ impl GroupManager {
     ) -> Result<()> {
         let commit_bytes = commit
             .tls_serialize_detached()
-            .map_err(|e| ZenohMlsError::SerializationError(e.into()))?;
-        session
+            .map_err(|e| MlsError::TlsSerializationError(e.into()))?;
+        Ok(session
             .put(format!("{}/mls/commits", key_expr), commit_bytes)
             .encoding(Encoding::APPLICATION_OCTET_STREAM)
             .await
-            .map_err(|e| ZenohMlsError::ZenohError(e.into()))
+            .map_err(|e| ZenohError::PutError(e.into()))?)
     }
 
     async fn put_welcome(
@@ -123,11 +124,11 @@ impl GroupManager {
     ) -> Result<()> {
         let welcome_bytes = welcome
             .tls_serialize_detached()
-            .map_err(|e| ZenohMlsError::SerializationError(e.into()))?;
-        session
+            .map_err(|e| MlsError::TlsSerializationError(e.into()))?;
+        Ok(session
             .put(format!("{}/mls/welcome", key_expr), welcome_bytes)
             .encoding(Encoding::APPLICATION_OCTET_STREAM)
             .await
-            .map_err(|e| ZenohMlsError::ZenohError(e.into()))
+            .map_err(|e| ZenohError::PutError(e.into()))?)
     }
 }

@@ -5,10 +5,10 @@ use tokio::task::JoinHandle;
 use zenoh::key_expr::KeyExpr;
 use zenoh::sample::Sample;
 
-use crate::ZenohMlsError;
 use crate::error::Result;
 use crate::group::ZenohMlsGroup;
 use crate::session::MlsSession;
+use crate::{MlsError, ZenohError};
 
 pub struct GroupWorker {
     task_handle: JoinHandle<()>,
@@ -19,7 +19,7 @@ impl GroupWorker {
     pub async fn spawn(session: MlsSession, key_expr: KeyExpr<'_>) -> Result<Self> {
         let group = session
             .get_group(&key_expr)
-            .ok_or(ZenohMlsError::GroupNotFound(format!(
+            .ok_or(MlsError::GroupNotFound(format!(
                 "Group {} not found.",
                 key_expr
             )))?;
@@ -28,7 +28,7 @@ impl GroupWorker {
             .inner
             .declare_subscriber(format!("{}/mls/commits", group.key_expr().as_str()))
             .await
-            .map_err(|e| ZenohMlsError::ZenohError(e.into()))?; // TODO: Fix error type
+            .map_err(|e| ZenohError::DeclareSubError(e.into()))?;
 
         let task_handle = tokio::spawn(async move {
             while let Ok(sample) = sub.recv_async().await {
@@ -48,10 +48,10 @@ impl GroupWorker {
     ) -> Result<()> {
         let payload = sample.payload().to_bytes();
         let mls_message = MlsMessageIn::tls_deserialize_exact(&payload)
-            .map_err(|e| ZenohMlsError::SerializationError(e.into()))?;
+            .map_err(|e| MlsError::TlsDeserializationError(e.into()))?;
         let protocol_message = mls_message
             .try_into_protocol_message()
-            .map_err(|e| ZenohMlsError::SerializationError(e.into()))?;
+            .map_err(|e| MlsError::ProtocolMessageError(e.into()))?;
 
         let own_leaf_index = group.own_leaf_index().await;
         if let ProtocolMessage::PublicMessage(ref public_message) = protocol_message {
@@ -66,9 +66,9 @@ impl GroupWorker {
             ProcessedMessageContent::StagedCommitMessage(commit) => {
                 group.merge_staged_commit(provider, *commit).await
             }
-            _ => Err(ZenohMlsError::UnexpectedMlsMessageType(
+            _ => Err(MlsError::UnexpectedMessageType(
                 "Expected StagedCommitMessage".to_string(),
-            )),
+            ).into()),
         }
     }
 }

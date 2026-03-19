@@ -33,11 +33,19 @@ impl MlsSubscriber {
             .await
             .map_err(|e| Error::ZenohRecvAsync(e.into()))?;
 
+        println!(
+            "Received encrypted message: {:?}",
+            sample.payload().to_bytes()
+        ); // TODO: use proper logging
+
         let processed_message = self
             .group
             .process_message(&self.provider, &sample.payload().to_bytes())
             .await?;
 
-        Ok(processed_message.into_content())
+        let content = processed_message.into_content();
+        println!("Decrypted message content: {:?}", &content);
+
+        Ok(content)
     }
 }

@@ -1,10 +1,13 @@
 use std::{collections::HashMap, sync::Arc};
 
 use crate::error::{Error, Result};
+use crate::group_coordinator::GroupCoordinator;
+use crate::group_worker::GroupWorker;
 use crate::{
     config::MlsConfig,
     group::{ZenohMlsGroup, compute_group_id},
     identity::MlsIdentity,
+    publisher::MlsPublisher,
     subscriber::MlsSubscriber,
 };
 use openmls::{
@@ -17,7 +20,6 @@ use zenoh::{
     Session,
     bytes::{Encoding, ZBytes},
     key_expr::{KeyExpr, OwnedKeyExpr},
-    pubsub::Publisher,
 };
 
 #[derive(Clone)]
@@ -26,6 +28,8 @@ pub struct MlsSession {
     provider: Arc<OpenMlsRustCrypto>,
     identity: Arc<MlsIdentity>,
     groups: Arc<RwLock<HashMap<OwnedKeyExpr, ZenohMlsGroup>>>,
+    coordinators: Arc<RwLock<HashMap<OwnedKeyExpr, GroupCoordinator>>>,
+    workers: Arc<RwLock<HashMap<OwnedKeyExpr, GroupWorker>>>,
 }
 
 impl MlsSession {
@@ -39,14 +43,9 @@ impl MlsSession {
             provider,
             identity,
             groups: Arc::new(RwLock::new(HashMap::new())),
+            coordinators: Arc::new(RwLock::new(HashMap::new())),
+            workers: Arc::new(RwLock::new(HashMap::new())),
         };
-
-        /*
-         * TODO: Remove comment when implemented spawn_group_manager
-         * if config.group_manager {
-         * session.spawn_group_manager().await?;
-         * }
-         */
 
         Ok(session)
     }
@@ -75,19 +74,47 @@ impl MlsSession {
     pub async fn declare_publisher<'a>(
         &'a self,
         key_expr: &'a KeyExpr<'_>,
-    ) -> Result<Publisher<'a>> {
-        self.join_or_create_group(key_expr).await?;
+    ) -> Result<MlsPublisher<'a>> {
+        let mls_group = ZenohMlsGroup::create_mls_group(&self.provider, &self.identity)?;
+        let group = ZenohMlsGroup::new(key_expr.to_owned().into(), mls_group)?;
+        self.publish_group_existence(key_expr).await?;
+        self.groups
+            .write()
+            .await
+            .insert(key_expr.to_owned().into(), group.clone());
+
+        // As group manager, spawn coordinator to handle joins
+        let coordinator = GroupCoordinator::spawn(self.clone(), key_expr).await?;
+        self.coordinators
+            .write()
+            .await
+            .insert(key_expr.to_owned().into(), coordinator);
+
+        let worker = GroupWorker::spawn(self.clone(), key_expr).await?;
+        self.workers
+            .write()
+            .await
+            .insert(key_expr.to_owned().into(), worker);
 
         let publisher = self.inner.declare_publisher(key_expr).await?;
-
-        Ok(publisher)
+        Ok(MlsPublisher::new(
+            publisher,
+            group,
+            self.provider.clone(),
+            self.identity.clone(),
+        ))
     }
 
     pub async fn declare_subscriber(&self, key_expr: &KeyExpr<'_>) -> Result<MlsSubscriber> {
-        let group = self.join_or_create_group(key_expr).await?;
+        let group = self.join_group(key_expr).await?;
+
+        let worker = GroupWorker::spawn(self.clone(), key_expr).await?;
+        self.workers
+            .write()
+            .await
+            .insert(key_expr.to_owned().into(), worker);
 
         let subscriber = self.inner.declare_subscriber(key_expr).await?;
-
         Ok(MlsSubscriber::new(subscriber, group, self.provider.clone()))
     }
 
@@ -130,6 +157,10 @@ impl MlsSession {
         } else {
             let mls_group = ZenohMlsGroup::create_mls_group(&self.provider, &self.identity)?;
             let group = ZenohMlsGroup::new(key_expr.to_owned().into(), mls_group)?;
+
+            // Publish group existence so subscribers can discover it
+            self.publish_group_existence(key_expr).await?;
+
             self.groups
                 .write()
                 .await
@@ -140,10 +171,8 @@ impl MlsSession {
     }
 
     async fn group_exists(&self, key_expr: &KeyExpr<'_>) -> Result<bool> {
-        let replies = self
-            .inner
-            .get(format!("mls/groups/{}", compute_group_id(key_expr)))
-            .await?;
+        let group_id = compute_group_id(key_expr);
+        let replies = self.inner.get(format!("mls/groups/{}", group_id)).await?;
 
         while let Ok(reply) = replies.recv_async().await {
             if reply.result().is_ok() {
@@ -151,13 +180,35 @@ impl MlsSession {
             }
         }
 
-        return Ok(false);
+        Ok(false)
+    }
+
+    async fn publish_group_existence(&self, key_expr: &KeyExpr<'_>) -> Result<()> {
+        let group_id = compute_group_id(key_expr);
+        self.inner
+            .put(format!("mls/groups/{}", group_id), &[])
+            .await?;
+        Ok(())
     }
 
     async fn join_group(&self, key_expr: &KeyExpr<'_>) -> Result<ZenohMlsGroup> {
-        let welcome = self.wait_for_welcome(&key_expr).await?;
+        // Start waiting for welcome in background BEFORE sending key package
+        // to avoid race condition where welcome arrives before we subscribe
+        let key_expr: OwnedKeyExpr = key_expr.to_owned().into();
+        let welcome_task = tokio::spawn({
+            let session = self.clone();
+            let key_expr = key_expr.clone();
+            async move { session.wait_for_welcome(&key_expr).await }
+        });
 
+        // Send key package so coordinator can add us
         self.put_key_package(&key_expr).await?;
+
+        // Wait for welcome message from background task
+        let welcome = welcome_task
+            .await
+            .map_err(|e| Error::UnexpectedMessageType(format!("Join task failed: {}", e)))??;
+
         let staged_welcome = StagedWelcome::new_from_welcome(
             self.provider.as_ref(),
             &MlsGroupJoinConfig::default(),
@@ -169,15 +220,12 @@ impl MlsSession {
             .into_group(self.provider.as_ref())
             .map_err(Error::GroupFromStagedWelcome)?;
 
-        let group = ZenohMlsGroup::new(key_expr.to_owned().into(), mls_group)?;
-        self.groups
-            .write()
-            .await
-            .insert(key_expr.to_owned().into(), group.clone());
+        let group = ZenohMlsGroup::new(key_expr.clone(), mls_group)?;
+        self.groups.write().await.insert(key_expr, group.clone());
         Ok(group)
     }
 
-    async fn put_key_package(&self, key_expr: &KeyExpr<'_>) -> Result<()> {
+    async fn put_key_package(&self, key_expr: &OwnedKeyExpr) -> Result<()> {
         let key_package_bytes = self
             .identity
             .key_package
@@ -193,7 +241,7 @@ impl MlsSession {
         Ok(())
     }
 
-    async fn wait_for_welcome(&self, key_expr: &KeyExpr<'_>) -> Result<Welcome> {
+    async fn wait_for_welcome(&self, key_expr: &OwnedKeyExpr) -> Result<Welcome> {
         let sub = self
             .inner
             .declare_subscriber(format!("{0}/mls/welcome", key_expr.as_str()))

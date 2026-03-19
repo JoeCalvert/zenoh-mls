@@ -15,28 +15,27 @@ use zenoh::sample::Sample;
 use crate::group::ZenohMlsGroup;
 use crate::session::MlsSession;
 
-pub struct GroupManager {
+pub struct GroupCoordinator {
     pub task_handles: Vec<JoinHandle<()>>,
 }
 
-// GroupManager acts as a Distribution Service, and
+// GroupCoordinator acts as a Distribution Service, and
 // monitors group events (joins, leaves, or updates)
 // and reacts accordingly
-impl GroupManager {
-    pub async fn spawn(session: MlsSession, key_expr: OwnedKeyExpr) -> Result<Self> {
-        let _group =
-            session
-                .get_group(&KeyExpr::from(&key_expr))
-                .await
-                .ok_or(Error::GroupNotFound(format!(
-                    "Group {} not found.",
-                    key_expr
-                )))?;
+impl GroupCoordinator {
+    pub async fn spawn(session: MlsSession, key_expr: &KeyExpr<'_>) -> Result<Self> {
+        let group = session
+            .get_group(key_expr)
+            .await
+            .ok_or(Error::GroupNotFound(format!(
+                "Group {} not found.",
+                key_expr
+            )))?;
 
-        let task_handles = Vec::new();
+        let mut task_handles = Vec::new();
 
-        // handles.push(Self::spawn_join_handler)
-        // handles.push(Self::spawn_leave_handler)
+        task_handles.push(Self::spawn_join_handler(&session, &group, &key_expr.to_owned()).await?);
+        // TODO: handles.push(Self::spawn_leave_handler)
 
         Ok(Self { task_handles })
     }
@@ -44,11 +43,12 @@ impl GroupManager {
     async fn spawn_join_handler(
         session: &MlsSession,
         group: &ZenohMlsGroup,
-        key_expr: OwnedKeyExpr,
+        key_expr: &KeyExpr<'_>,
     ) -> Result<JoinHandle<()>> {
+        let key_expr: OwnedKeyExpr = key_expr.to_owned().into();
         let sub = session
             .inner()
-            .declare_subscriber(format!("{}/mls/kp", key_expr))
+            .declare_subscriber(format!("{}/mls/kp", &key_expr))
             .await?;
 
         let session = session.clone();
@@ -56,10 +56,7 @@ impl GroupManager {
 
         Ok(tokio::spawn(async move {
             while let Ok(sample) = sub.recv_async().await {
-                if let Err(e) = Self::process_key_package(&session, &group, &key_expr, sample).await
-                {
-                    eprintln!("Join handler error: {e}");
-                }
+                let _ = Self::process_key_package(&session, &group, &key_expr, sample).await;
             }
         }))
     }
@@ -70,12 +67,13 @@ impl GroupManager {
         key_expr: &OwnedKeyExpr,
         sample: Sample,
     ) -> Result<()> {
+        let key_expr = key_expr.to_owned();
         let keypackage = Self::deserialize_key_package(session.provider(), sample)?;
         let (commit, welcome) =
             Self::add_to_local_group(session.provider(), session.identity(), group, keypackage)
                 .await?;
-        Self::put_commit(session.inner(), key_expr, commit).await?;
-        Self::put_welcome(session.inner(), key_expr, welcome).await?;
+        Self::put_commit(session.inner(), &key_expr, commit).await?;
+        Self::put_welcome(session.inner(), &key_expr, welcome).await?;
         Ok(())
     }
 

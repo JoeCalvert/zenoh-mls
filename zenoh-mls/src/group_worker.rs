@@ -15,7 +15,7 @@ pub struct GroupWorker {
 
 // GroupWorker monitors commits on a given group and updates local MlsGroups accordingly
 impl GroupWorker {
-    pub async fn spawn(session: MlsSession, key_expr: KeyExpr<'_>) -> Result<Self> {
+    pub async fn spawn(session: MlsSession, key_expr: &KeyExpr<'_>) -> Result<Self> {
         let group = session
             .get_group(&key_expr)
             .await
@@ -31,9 +31,10 @@ impl GroupWorker {
 
         let task_handle = tokio::spawn(async move {
             while let Ok(sample) = sub.recv_async().await {
-                if let Err(e) = Self::process_commit(session.provider(), &group, sample).await {
+                if let Err(e) = Self::process_commit(session.provider(), &group, sample.clone()).await {
                     eprintln!("Failed to process commit: {e}");
                 }
+                let _ = Self::process_commit(session.provider(), &group, sample).await;
             }
         });
 

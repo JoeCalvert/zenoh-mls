@@ -18,8 +18,10 @@ use openmls_rust_crypto::OpenMlsRustCrypto;
 use zenoh::{
     Session,
     bytes::{Encoding, ZBytes},
+    handlers::fifo,
     key_expr::{KeyExpr, OwnedKeyExpr},
-    pubsub::Publisher,
+    pubsub::{Publisher, Subscriber},
+    sample::Sample,
 };
 
 #[derive(Clone)]
@@ -68,6 +70,21 @@ impl MlsSession {
             .map_err(|e| ZenohError::DeclarePubError(e.into()))?;
 
         Ok(publisher)
+    }
+
+    pub async fn declare_subscriber(
+        &self,
+        key_expr: &KeyExpr<'_>,
+    ) -> Result<Subscriber<fifo::FifoChannelHandler<Sample>>> {
+        self.join_or_create_group(key_expr).await?;
+
+        let subscriber = self
+            .inner
+            .declare_subscriber(key_expr)
+            .await
+            .map_err(|e| ZenohError::DeclarePubError(e.into()))?;
+
+        Ok(subscriber)
     }
 
     pub async fn put(&self, key_expr: KeyExpr<'_>, payload: impl Into<ZBytes>) -> Result<()> {
@@ -203,7 +220,8 @@ impl MlsSession {
                 return Err(MlsError::UnexpectedMessageType(format!(
                     "Expected Welcome, got {:?}",
                     std::any::type_name_of_val(&other)
-                )).into());
+                ))
+                .into());
             }
         };
 

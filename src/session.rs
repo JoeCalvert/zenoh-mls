@@ -9,6 +9,7 @@ use crate::{
     error::Result,
     group::{ZenohMlsGroup, compute_group_id},
     identity::MlsIdentity,
+    subscriber::MlsSubscriber,
 };
 use openmls::{
     group::{MlsGroupJoinConfig, StagedWelcome},
@@ -72,11 +73,8 @@ impl MlsSession {
         Ok(publisher)
     }
 
-    pub async fn declare_subscriber(
-        &self,
-        key_expr: &KeyExpr<'_>,
-    ) -> Result<Subscriber<fifo::FifoChannelHandler<Sample>>> {
-        self.join_or_create_group(key_expr).await?;
+    pub async fn declare_subscriber(&self, key_expr: &KeyExpr<'_>) -> Result<MlsSubscriber> {
+        let group = self.join_or_create_group(key_expr).await?;
 
         let subscriber = self
             .inner
@@ -84,7 +82,7 @@ impl MlsSession {
             .await
             .map_err(|e| ZenohError::DeclarePubError(e.into()))?;
 
-        Ok(subscriber)
+        Ok(MlsSubscriber::new(subscriber, group, self.provider.clone()))
     }
 
     pub async fn put(&self, key_expr: KeyExpr<'_>, payload: impl Into<ZBytes>) -> Result<()> {

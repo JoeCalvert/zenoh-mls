@@ -72,7 +72,8 @@ impl GroupManager {
     ) -> Result<()> {
         let keypackage = Self::deserialize_key_package(&session.provider, sample)?;
         let (commit, welcome) =
-            Self::add_to_local_group(&session.provider, &session.identity, group, keypackage)?;
+            Self::add_to_local_group(&session.provider, &session.identity, group, keypackage)
+                .await?;
         Self::put_commit(&session.inner, key_expr, commit).await?;
         Self::put_welcome(&session.inner, key_expr, welcome).await?;
         Ok(())
@@ -86,16 +87,17 @@ impl GroupManager {
             .map_err(|e| ZenohMlsError::SerializationError(e.into()))
     }
 
-    fn add_to_local_group(
+    async fn add_to_local_group(
         provider: &OpenMlsRustCrypto,
         identity: &MlsIdentity,
         group: &ZenohMlsGroup,
         key_package: KeyPackage,
     ) -> Result<(MlsMessageOut, MlsMessageOut)> {
-        let (commit, welcome, group_info) =
-            group.add_members(provider, &identity.signature_keys, &[key_package])?;
+        let (commit, welcome, _group_info) = group
+            .add_members(provider, &identity.signature_keys, &[key_package])
+            .await?;
 
-        group.merge_pending_commit(provider)?;
+        group.merge_pending_commit(provider).await?;
         Ok((commit, welcome))
     }
 

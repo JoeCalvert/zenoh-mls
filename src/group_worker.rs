@@ -53,18 +53,18 @@ impl GroupWorker {
             .try_into_protocol_message()
             .map_err(|e| ZenohMlsError::SerializationError(e.into()))?;
 
-        let own_leaf_index = group.own_leaf_index();
+        let own_leaf_index = group.own_leaf_index().await;
         if let ProtocolMessage::PublicMessage(ref public_message) = protocol_message {
             if public_message.sender() == &Sender::Member(own_leaf_index) {
                 return Ok(());
             }
         }
 
-        let processed_message = group.process_message(provider, &payload)?;
+        let processed_message = group.process_message(provider, &payload).await?;
 
         match processed_message.into_content() {
             ProcessedMessageContent::StagedCommitMessage(commit) => {
-                group.merge_staged_commit(provider, *commit)
+                group.merge_staged_commit(provider, *commit).await
             }
             _ => Err(ZenohMlsError::UnexpectedMlsMessageType(
                 "Expected StagedCommitMessage".to_string(),

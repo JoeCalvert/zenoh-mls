@@ -54,7 +54,10 @@ impl MlsSession {
         Ok(session)
     }
 
-    async fn declare_publisher<'a>(&'a self, key_expr: &'a KeyExpr<'_>) -> Result<Publisher<'a>> {
+    pub async fn declare_publisher<'a>(
+        &'a self,
+        key_expr: &'a KeyExpr<'_>,
+    ) -> Result<Publisher<'a>> {
         self.join_or_create_group(key_expr).await?;
 
         let publisher = self
@@ -66,7 +69,7 @@ impl MlsSession {
         Ok(publisher)
     }
 
-    async fn put(&self, key_expr: KeyExpr<'_>, payload: impl Into<ZBytes>) -> Result<()> {
+    pub async fn put(&self, key_expr: KeyExpr<'_>, payload: impl Into<ZBytes>) -> Result<()> {
         let group = self
             .get_group(&key_expr)
             .ok_or(ZenohMlsError::GroupNotFound(format!(
@@ -74,11 +77,13 @@ impl MlsSession {
                 key_expr
             )))?;
 
-        let encrypted_payload = group.create_message(
-            &self.provider,
-            &self.identity.signature_keys,
-            payload.into().to_bytes().as_ref(),
-        )?;
+        let encrypted_payload = group
+            .create_message(
+                &self.provider,
+                &self.identity.signature_keys,
+                payload.into().to_bytes().as_ref(),
+            )
+            .await?;
 
         let encrypted_payload_bytes = encrypted_payload
             .tls_serialize_detached()

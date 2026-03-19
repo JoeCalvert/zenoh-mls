@@ -28,6 +28,7 @@ impl GroupManager {
         let _group =
             session
                 .get_group(&KeyExpr::from(&key_expr))
+                .await
                 .ok_or(MlsError::GroupNotFound(format!(
                     "Group {} not found.",
                     key_expr
@@ -72,13 +73,9 @@ impl GroupManager {
         sample: Sample,
     ) -> Result<()> {
         let keypackage = Self::deserialize_key_package(session.provider(), sample)?;
-        let (commit, welcome) = Self::add_to_local_group(
-            session.provider(),
-            session.identity(),
-            group,
-            keypackage,
-        )
-        .await?;
+        let (commit, welcome) =
+            Self::add_to_local_group(session.provider(), session.identity(), group, keypackage)
+                .await?;
         Self::put_commit(session.inner(), key_expr, commit).await?;
         Self::put_welcome(session.inner(), key_expr, welcome).await?;
         Ok(())

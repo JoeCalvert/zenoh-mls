@@ -1,7 +1,4 @@
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-};
+use std::{collections::HashMap, sync::Arc};
 
 use crate::{
     MlsError, ZenohError,
@@ -16,6 +13,7 @@ use openmls::{
     prelude::{DeserializeBytes, MlsMessageBodyIn, MlsMessageIn, Welcome, tls_codec::Serialize},
 };
 use openmls_rust_crypto::OpenMlsRustCrypto;
+use tokio::sync::RwLock;
 use zenoh::{
     Session,
     bytes::{Encoding, ZBytes},
@@ -28,7 +26,7 @@ pub struct MlsSession {
     inner: Arc<Session>,
     provider: Arc<OpenMlsRustCrypto>,
     identity: Arc<MlsIdentity>,
-    groups: Arc<Mutex<HashMap<OwnedKeyExpr, ZenohMlsGroup>>>,
+    groups: Arc<RwLock<HashMap<OwnedKeyExpr, ZenohMlsGroup>>>,
 }
 
 impl MlsSession {
@@ -43,7 +41,7 @@ impl MlsSession {
             inner: Arc::new(session),
             provider,
             identity,
-            groups: Arc::new(Mutex::new(HashMap::new())),
+            groups: Arc::new(RwLock::new(HashMap::new())),
         };
 
         /*
@@ -68,12 +66,12 @@ impl MlsSession {
         &self.identity
     }
 
-    pub fn groups(&self) -> &Arc<Mutex<HashMap<OwnedKeyExpr, ZenohMlsGroup>>> {
+    pub fn groups(&self) -> &Arc<RwLock<HashMap<OwnedKeyExpr, ZenohMlsGroup>>> {
         &self.groups
     }
 
-    pub fn get_group(&self, key_expr: &KeyExpr<'_>) -> Option<ZenohMlsGroup> {
-        let groups = self.groups.lock().unwrap_or_else(|e| e.into_inner());
+    pub async fn get_group(&self, key_expr: &KeyExpr<'_>) -> Option<ZenohMlsGroup> {
+        let groups = self.groups.read().await;
         groups.get(key_expr.as_keyexpr()).cloned()
     }
 
@@ -107,6 +105,7 @@ impl MlsSession {
     pub async fn put(&self, key_expr: KeyExpr<'_>, payload: impl Into<ZBytes>) -> Result<()> {
         let group = self
             .get_group(&key_expr)
+            .await
             .ok_or(MlsError::GroupNotFound(format!(
                 "Group {} not found.",
                 key_expr
@@ -134,7 +133,7 @@ impl MlsSession {
     }
 
     async fn join_or_create_group(&self, key_expr: &KeyExpr<'_>) -> Result<ZenohMlsGroup> {
-        if let Some(group) = self.get_group(key_expr) {
+        if let Some(group) = self.get_group(key_expr).await {
             return Ok(group);
         }
 
@@ -144,8 +143,8 @@ impl MlsSession {
             let mls_group = ZenohMlsGroup::create_mls_group(&self.provider, &self.identity)?;
             let group = ZenohMlsGroup::new(key_expr.to_owned().into(), mls_group)?;
             self.groups
-                .lock()
-                .unwrap()
+                .write()
+                .await
                 .insert(key_expr.to_owned().into(), group.clone());
 
             Ok(group)
@@ -186,8 +185,8 @@ impl MlsSession {
 
         let group = ZenohMlsGroup::new(key_expr.to_owned().into(), mls_group)?;
         self.groups
-            .lock()
-            .unwrap()
+            .write()
+            .await
             .insert(key_expr.to_owned().into(), group.clone());
         Ok(group)
     }

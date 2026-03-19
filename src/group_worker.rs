@@ -19,6 +19,7 @@ impl GroupWorker {
     pub async fn spawn(session: MlsSession, key_expr: KeyExpr<'_>) -> Result<Self> {
         let group = session
             .get_group(&key_expr)
+            .await
             .ok_or(MlsError::GroupNotFound(format!(
                 "Group {} not found.",
                 key_expr

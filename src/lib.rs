@@ -6,6 +6,7 @@ mod group;
 mod group_manager;
 mod group_worker;
 mod identity;
+mod publisher;
 mod session;
 mod subscriber;
 

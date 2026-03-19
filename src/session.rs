@@ -19,18 +19,16 @@ use openmls_rust_crypto::OpenMlsRustCrypto;
 use zenoh::{
     Session,
     bytes::{Encoding, ZBytes},
-    handlers::fifo,
     key_expr::{KeyExpr, OwnedKeyExpr},
-    pubsub::{Publisher, Subscriber},
-    sample::Sample,
+    pubsub::Publisher,
 };
 
 #[derive(Clone)]
 pub struct MlsSession {
-    pub inner: Arc<Session>,
-    pub provider: Arc<OpenMlsRustCrypto>,
-    pub identity: Arc<MlsIdentity>,
-    pub groups: Arc<Mutex<HashMap<OwnedKeyExpr, ZenohMlsGroup>>>,
+    inner: Arc<Session>,
+    provider: Arc<OpenMlsRustCrypto>,
+    identity: Arc<MlsIdentity>,
+    groups: Arc<Mutex<HashMap<OwnedKeyExpr, ZenohMlsGroup>>>,
 }
 
 impl MlsSession {
@@ -56,6 +54,27 @@ impl MlsSession {
          */
 
         Ok(session)
+    }
+
+    pub fn inner(&self) -> &Session {
+        &self.inner
+    }
+
+    pub fn provider(&self) -> &OpenMlsRustCrypto {
+        &self.provider
+    }
+
+    pub fn identity(&self) -> &MlsIdentity {
+        &self.identity
+    }
+
+    pub fn groups(&self) -> &Arc<Mutex<HashMap<OwnedKeyExpr, ZenohMlsGroup>>> {
+        &self.groups
+    }
+
+    pub fn get_group(&self, key_expr: &KeyExpr<'_>) -> Option<ZenohMlsGroup> {
+        let groups = self.groups.lock().unwrap_or_else(|e| e.into_inner());
+        groups.get(key_expr.as_keyexpr()).cloned()
     }
 
     pub async fn declare_publisher<'a>(
@@ -131,11 +150,6 @@ impl MlsSession {
 
             Ok(group)
         }
-    }
-
-    pub fn get_group(&self, key_expr: &KeyExpr<'_>) -> Option<ZenohMlsGroup> {
-        let groups = self.groups.lock().unwrap_or_else(|e| e.into_inner());
-        groups.get(key_expr.as_keyexpr()).cloned()
     }
 
     async fn group_exists(&self, key_expr: &KeyExpr<'_>) -> Result<bool> {

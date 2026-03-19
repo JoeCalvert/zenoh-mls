@@ -47,7 +47,7 @@ impl GroupManager {
         key_expr: OwnedKeyExpr,
     ) -> Result<JoinHandle<()>> {
         let sub = session
-            .inner
+            .inner()
             .declare_subscriber(format!("{}/mls/kp", key_expr))
             .await
             .map_err(|e| ZenohError::DeclareSubError(e.into()))?;
@@ -71,12 +71,16 @@ impl GroupManager {
         key_expr: &OwnedKeyExpr,
         sample: Sample,
     ) -> Result<()> {
-        let keypackage = Self::deserialize_key_package(&session.provider, sample)?;
-        let (commit, welcome) =
-            Self::add_to_local_group(&session.provider, &session.identity, group, keypackage)
-                .await?;
-        Self::put_commit(&session.inner, key_expr, commit).await?;
-        Self::put_welcome(&session.inner, key_expr, welcome).await?;
+        let keypackage = Self::deserialize_key_package(session.provider(), sample)?;
+        let (commit, welcome) = Self::add_to_local_group(
+            session.provider(),
+            session.identity(),
+            group,
+            keypackage,
+        )
+        .await?;
+        Self::put_commit(session.inner(), key_expr, commit).await?;
+        Self::put_welcome(session.inner(), key_expr, welcome).await?;
         Ok(())
     }
 

@@ -25,14 +25,14 @@ impl GroupWorker {
             )))?;
 
         let sub = session
-            .inner
+            .inner()
             .declare_subscriber(format!("{}/mls/commits", group.key_expr().as_str()))
             .await
             .map_err(|e| ZenohError::DeclareSubError(e.into()))?;
 
         let task_handle = tokio::spawn(async move {
             while let Ok(sample) = sub.recv_async().await {
-                if let Err(e) = Self::process_commit(&session.provider, &group, sample).await {
+                if let Err(e) = Self::process_commit(session.provider(), &group, sample).await {
                     eprintln!("Failed to process commit: {e}");
                 }
             }
@@ -66,9 +66,9 @@ impl GroupWorker {
             ProcessedMessageContent::StagedCommitMessage(commit) => {
                 group.merge_staged_commit(provider, *commit).await
             }
-            _ => Err(MlsError::UnexpectedMessageType(
-                "Expected StagedCommitMessage".to_string(),
-            ).into()),
+            _ => Err(
+                MlsError::UnexpectedMessageType("Expected StagedCommitMessage".to_string()).into(),
+            ),
         }
     }
 }

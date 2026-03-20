@@ -219,3 +219,48 @@ impl ZenohMlsGroup {
 pub fn compute_group_id(key_expr: impl AsRef<str>) -> String {
     hex::encode(&Sha256::digest(key_expr.as_ref().as_bytes())[..16])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use assert_matches::assert_matches;
+
+    #[test]
+    fn test_compute_group_id_consistent() {
+        assert_eq!(compute_group_id("test/key"), compute_group_id("test/key"));
+    }
+
+    #[test]
+    fn test_compute_group_id_different_inputs() {
+        assert_ne!(compute_group_id("test/key1"), compute_group_id("test/key2"));
+    }
+
+    #[test]
+    fn test_compute_group_id_length() {
+        assert_eq!(compute_group_id("test/key").len(), 32);
+    }
+
+    #[test]
+    fn test_create_mls_group() {
+        let provider = OpenMlsRustCrypto::default();
+
+        assert_matches!(
+            ZenohMlsGroup::create_mls_group(
+                &provider,
+                &MlsIdentity::new(&provider, b"test_user").unwrap()
+            ),
+            Ok(_)
+        );
+    }
+
+    #[test]
+    fn test_zenoh_mls_group_new() {
+        let provider = OpenMlsRustCrypto::default();
+        let identity = MlsIdentity::new(&provider, b"test_user").unwrap();
+        let mls_group = ZenohMlsGroup::create_mls_group(&provider, &identity).unwrap();
+        let key_expr: OwnedKeyExpr = "test/key".try_into().unwrap();
+        let group = ZenohMlsGroup::new(key_expr, mls_group).unwrap();
+
+        assert_eq!(group.key_expr().as_str(), "test/key");
+    }
+}

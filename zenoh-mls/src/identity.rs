@@ -17,6 +17,7 @@ use crate::error::{Error, Result};
 /// - A [`BasicCredential`] that identifies the participant
 /// - A [`SignatureKeyPair`] for signing MLS messages
 /// - A [`KeyPackageBundle`] that other members use to add this participant to groups
+#[derive(Debug)]
 pub struct MlsIdentity {
     /// The participant's basic credential.
     pub credential: BasicCredential,
@@ -76,5 +77,46 @@ impl MlsIdentity {
             credential: self.credential.clone().into(),
             signature_key: self.signature_keys.public().into(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_provider() -> OpenMlsRustCrypto {
+        OpenMlsRustCrypto::default()
+    }
+
+    #[test]
+    fn test_new_identity() {
+        let identity = MlsIdentity::new(&test_provider(), b"alice").unwrap();
+        assert_eq!(identity.credential.identity(), b"alice");
+    }
+
+    #[test]
+    fn test_credential_with_key() {
+        let identity = MlsIdentity::new(&test_provider(), b"bob").unwrap();
+        let credential_with_key = identity.credential_with_key();
+
+        assert_eq!(
+            credential_with_key.signature_key.as_slice(),
+            identity.signature_keys.public()
+        );
+    }
+
+    #[test]
+    fn test_different_identities() {
+        let provider = test_provider();
+        assert_ne!(
+            MlsIdentity::new(&provider, b"alice")
+                .unwrap()
+                .credential
+                .identity(),
+            MlsIdentity::new(&provider, b"bob")
+                .unwrap()
+                .credential
+                .identity()
+        );
     }
 }

@@ -14,3 +14,20 @@ pub struct MlsConfig {
     /// Whether this participant should act as group manager.
     pub group_manager: bool,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_mls_config_creation() {
+        let config = MlsConfig {
+            zenoh_config: Config::default(),
+            mls_identity: b"test_identity".to_vec(),
+            group_manager: true,
+        };
+
+        assert_eq!(config.mls_identity, b"test_identity");
+        assert!(config.group_manager);
+    }
+}

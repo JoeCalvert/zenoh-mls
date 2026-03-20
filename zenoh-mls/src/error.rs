@@ -82,6 +82,9 @@ pub enum Error {
 
     #[error("Zenoh undeclare failed")]
     ZenohUndeclare(#[source] zenoh::Error),
+
+    #[error("Operation timed out: {0}")]
+    Timeout(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

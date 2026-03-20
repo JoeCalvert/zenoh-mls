@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use crate::error::{Error, Result};
 use crate::group_coordinator::GroupCoordinator;
@@ -16,6 +16,7 @@ use openmls::{
 };
 use openmls_rust_crypto::OpenMlsRustCrypto;
 use tokio::sync::RwLock;
+use tokio::time::timeout;
 use zenoh::{
     Session,
     bytes::{Encoding, ZBytes},
@@ -75,8 +76,7 @@ impl MlsSession {
         &'a self,
         key_expr: &'a OwnedKeyExpr,
     ) -> Result<MlsPublisher<'a>> {
-        let mls_group = ZenohMlsGroup::create_mls_group(&self.provider, &self.identity)?;
-        let group = ZenohMlsGroup::new(key_expr.to_owned().into(), mls_group)?;
+        let group = self.join_or_create_group(key_expr).await?;
         self.publish_group_existence(key_expr).await?;
         self.groups
             .write()
@@ -152,7 +152,10 @@ impl MlsSession {
             return Ok(group);
         }
 
-        match self.request_welcome(key_expr).await? {
+        match self
+            .request_welcome(key_expr, Duration::from_secs(1))
+            .await?
+        {
             Some(welcome) => self.join_group(key_expr, welcome).await,
             None => {
                 let mls_group = ZenohMlsGroup::create_mls_group(&self.provider, &self.identity)?;
@@ -170,13 +173,17 @@ impl MlsSession {
         }
     }
 
-    async fn request_welcome(&self, key_expr: &OwnedKeyExpr) -> Result<Option<Welcome>> {
+    async fn request_welcome(
+        &self,
+        key_expr: &OwnedKeyExpr,
+        timeout_duration: Duration,
+    ) -> Result<Option<Welcome>> {
         // Start waiting for welcome in background BEFORE sending key package
         // to avoid race condition where welcome arrives before we subscribe
         let welcome_task = tokio::spawn({
             let session = self.clone();
             let key_expr = key_expr.clone();
-            async move { session.wait_for_welcome(&key_expr).await }
+            async move { session.wait_for_welcome(&key_expr, timeout_duration).await }
         });
 
         // Send key package so coordinator can add us
@@ -228,13 +235,26 @@ impl MlsSession {
         Ok(())
     }
 
-    async fn wait_for_welcome(&self, key_expr: &OwnedKeyExpr) -> Result<Welcome> {
+    async fn wait_for_welcome(
+        &self,
+        key_expr: &OwnedKeyExpr,
+        timeout_duration: Duration,
+    ) -> Result<Welcome> {
         let sub = self
             .inner
             .declare_subscriber(format!("{0}/mls/welcome", key_expr.as_str()))
             .await?;
 
-        let welcome_sample = sub.recv_async().await?;
+        let welcome_sample = match timeout(timeout_duration, sub.recv_async()).await {
+            Ok(result) => result?,
+            Err(_) => {
+                self.inner.undeclare(sub).await?;
+                return Err(Error::Timeout(
+                    "Waiting for Welcome message timed out".into(),
+                ));
+            }
+        };
+
         let welcome_bytes = welcome_sample.payload().to_bytes();
 
         let (mls_message, _remaining): (MlsMessageIn, &[u8]) =

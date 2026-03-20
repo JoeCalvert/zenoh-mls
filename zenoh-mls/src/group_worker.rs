@@ -1,3 +1,8 @@
+//! Group worker for general MLS operations common to all members (like processing group commits).
+//!
+//! This module provides the [`GroupWorker`] type, which monitors and processes
+//! MLS commits to keep the local group state synchronized.
+
 use openmls::prelude::tls_codec::Deserialize;
 use openmls::prelude::{MlsMessageIn, ProcessedMessageContent, ProtocolMessage, Sender};
 use openmls_rust_crypto::OpenMlsRustCrypto;
@@ -9,12 +14,36 @@ use crate::error::{Error, Result};
 use crate::group::ZenohMlsGroup;
 use crate::session::MlsSession;
 
+/// Processes MLS commits to maintain group state synchronization.
+///
+/// The `GroupWorker` subscribes to commit messages from other group members
+/// and processes them to update the local group state. For each commit:
+///
+/// Each group member runs a worker to stay synchronized with group changes.
+/// ```
 pub struct GroupWorker {
+    /// Handle for the spawned async task.
     task_handle: JoinHandle<()>,
 }
 
 // GroupWorker monitors commits on a given group and updates local MlsGroups accordingly
 impl GroupWorker {
+    /// Spawns a new worker for the given session and key expression.
+    ///
+    /// The worker subscribes to `{key_expr}/mls/commits` and processes
+    /// incoming commit messages in a background task.
+    ///
+    /// # Arguments
+    ///
+    /// * `session` - The MLS session containing group state
+    /// * `key_expr` - The key expression identifying the group
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if:
+    /// - The group is not found in the session
+    /// - Subscriber declaration fails
+    /// - Task spawning fails
     pub async fn spawn(session: MlsSession, key_expr: &OwnedKeyExpr) -> Result<Self> {
         let group = session
             .get_group(&key_expr)
@@ -43,6 +72,21 @@ impl GroupWorker {
         Ok(Self { task_handle })
     }
 
+    /// Processes a single commit message from a Zenoh sample.
+    ///
+    /// # Arguments
+    ///
+    /// * `provider` - The cryptographic backend
+    /// * `group` - The group to process the commit for
+    /// * `sample` - The Zenoh sample containing the serialized commit
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if:
+    /// - Deserialization fails
+    /// - Message conversion fails
+    /// - Processing fails
+    /// - The message is not a staged commit (unexpected message type)
     async fn process_commit(
         provider: &OpenMlsRustCrypto,
         group: &ZenohMlsGroup,

@@ -1,3 +1,7 @@
+//! Error types for MLS operations.
+//!
+//! This module defines the [`Error`] enum that covers all failure modes
+
 use openmls::{
     framing::errors::ProtocolMessageError,
     group::{
@@ -8,6 +12,8 @@ use openmls::{
 };
 use openmls_rust_crypto::MemoryStorageError;
 use thiserror::Error;
+
+/// All error types that can occur during MLS operations.
 
 #[derive(Error, Debug)]
 pub enum Error {
@@ -87,4 +93,5 @@ pub enum Error {
     Timeout(String),
 }
 
+/// Result type alias for Zenoh MLS operations.
 pub type Result<T> = std::result::Result<T, Error>;

@@ -1,3 +1,8 @@
+//! MLS group management and operations.
+//!
+//! This module provides the [`ZenohMlsGroup`] type, which wraps an MLS group
+//! with thread-safe access and Zenoh-specific functionality.
+
 use std::sync::Arc;
 
 use crate::error::{Error, Result};
@@ -17,6 +22,10 @@ use tokio::sync::RwLock;
 use zenoh::key_expr::OwnedKeyExpr;
 use zenoh::key_expr::keyexpr;
 
+/// A thread-safe wrapper around an MLS group for Zenoh communication.
+///
+/// This type provides synchronized access to an underlying [`MlsGroup`] and
+/// associates it with a Zenoh key expression. .
 #[derive(Clone)]
 pub struct ZenohMlsGroup {
     inner: Arc<RwLock<MlsGroup>>,
@@ -24,6 +33,12 @@ pub struct ZenohMlsGroup {
 }
 
 impl ZenohMlsGroup {
+    /// Creates a new `ZenohMlsGroup` from an existing MLS group.
+    ///
+    /// # Arguments
+    ///
+    /// * `key_expr` - The Zenoh key expression associated with this group
+    /// * `group` - The underlying MLS group
     pub fn new(key_expr: OwnedKeyExpr, group: MlsGroup) -> Result<Self> {
         Ok(Self {
             inner: Arc::new(RwLock::new(group)),
@@ -31,6 +46,12 @@ impl ZenohMlsGroup {
         })
     }
 
+    /// Creates a new MLS group with default configuration.
+    ///
+    /// # Arguments
+    ///
+    /// * `provider` - The cryptographic backend
+    /// * `identity` - The identity of the group creator
     pub fn create_mls_group(
         provider: &OpenMlsRustCrypto,
         identity: &MlsIdentity,
@@ -49,6 +70,21 @@ impl ZenohMlsGroup {
         Ok(group)
     }
 
+    /// Creates an encrypted message from plaintext data.
+    ///
+    /// This encrypts the given message for all current group members using
+    /// the MLS protocol. The returned message can be sent to the group via
+    /// Zenoh.
+    ///
+    /// # Arguments
+    ///
+    /// * `provider` - The cryptographic backend
+    /// * `signer` - The signature keypair for signing the message
+    /// * `message` - The plaintext message to encrypt
+    ///
+    /// # Returns
+    ///
+    /// An encrypted MLS message
     pub async fn create_message(
         &self,
         provider: &OpenMlsRustCrypto,
@@ -59,6 +95,23 @@ impl ZenohMlsGroup {
         Ok(group.create_message(provider, signer, message)?)
     }
 
+    /// Processes an incoming MLS message.
+    ///
+    /// Decrypts and validates the message, returning the processed content.
+    /// The caller should check the returned [`ProcessedMessage`] for the
+    /// actual message content or staged commits.
+    ///
+    /// # Arguments
+    ///
+    /// * `provider` - The cryptographic backend
+    /// * `message` - The serialized MLS message bytes
+    ///
+    /// # Returns
+    ///
+    /// The processed message, which may contain:
+    /// - Application message content
+    /// - A staged commit (for group changes)
+    /// - Other control information
     pub async fn process_message(
         &self,
         provider: &OpenMlsRustCrypto,
@@ -81,6 +134,23 @@ impl ZenohMlsGroup {
         Ok(group.process_message(provider, protocol_message)?)
     }
 
+    /// Adds new members to the group.
+    ///
+    /// Creates a commit proposal to add the given key packages to the group,
+    /// along with welcome messages for the new members.
+    ///
+    /// # Arguments
+    ///
+    /// * `provider` - The cryptographic backend
+    /// * `signer` - The signature keypair for signing the commit
+    /// * `key_package` - Key packages of members to add
+    ///
+    /// # Returns
+    ///
+    /// A tuple of:
+    /// - Commit message to broadcast to existing members
+    /// - Welcome message to send to new members
+    /// - Optional group info (if configured)
     pub async fn add_members(
         &self,
         provider: &OpenMlsRustCrypto,
@@ -93,11 +163,25 @@ impl ZenohMlsGroup {
         Ok((commit, welcome, group_info))
     }
 
+    /// Merges a pending commit into the group state.
+    ///
+    /// After creating a commit (e.g., to add members), this applies the
+    /// changes to the local group state.
+    ///
+    /// # Arguments
+    ///
+    /// * `provider` - The cryptographic backend
     pub async fn merge_pending_commit(&self, provider: &OpenMlsRustCrypto) -> Result<()> {
         let mut group = self.inner.write().await;
         Ok(group.merge_pending_commit(provider)?)
     }
 
+    /// Merges a staged commit into the group state.
+    ///
+    /// # Arguments
+    ///
+    /// * `provider` - The cryptographic backend
+    /// * `commit` - The staged commit to merge
     pub async fn merge_staged_commit(
         &self,
         provider: &OpenMlsRustCrypto,
@@ -107,20 +191,31 @@ impl ZenohMlsGroup {
         Ok(group.merge_staged_commit(provider, commit)?)
     }
 
+    /// Returns the Zenoh key expression associated with this group.
     pub fn key_expr(&self) -> &keyexpr {
         &self.key_expr
     }
 
+    /// Returns the leaf node index for this member in the group.
     pub async fn own_leaf_index(&self) -> LeafNodeIndex {
         let group = self.inner.read().await;
         group.own_leaf_index()
     }
 
+    /// Returns the unique group ID.
     pub fn group_id(&self) -> String {
         compute_group_id(self.key_expr.as_str())
     }
 }
 
+/// Computes a unique group identifier from a key expression.
+/// # Arguments
+///
+/// * `key_expr` - The Zenoh key expression to hash
+///
+/// # Returns
+///
+/// A hex-encoded string of the first 16 bytes of the SHA-256 hash.
 pub fn compute_group_id(key_expr: impl AsRef<str>) -> String {
     hex::encode(&Sha256::digest(key_expr.as_ref().as_bytes())[..16])
 }

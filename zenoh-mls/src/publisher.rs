@@ -1,3 +1,8 @@
+//! MLS publisher for encrypted message transmission.
+//!
+//! This module provides the [`MlsPublisher`] type for sending encrypted
+//! messages to an MLS group.
+
 use std::sync::Arc;
 
 use openmls::prelude::tls_codec::Serialize;
@@ -10,6 +15,11 @@ use zenoh::{
 use crate::error::{Error, Result};
 use crate::{group::ZenohMlsGroup, identity::MlsIdentity};
 
+/// An encrypted publisher for an MLS group.
+///
+/// `MlsPublisher` wraps a Zenoh publisher and automatically encrypts all
+/// messages using MLS before transmission. The encryption uses the group's
+/// current state and the publisher's identity.
 pub struct MlsPublisher<'a> {
     inner: Publisher<'a>,
     group: ZenohMlsGroup,
@@ -18,6 +28,14 @@ pub struct MlsPublisher<'a> {
 }
 
 impl<'a> MlsPublisher<'a> {
+    /// Creates a new MLS publisher.
+    ///
+    /// # Arguments
+    ///
+    /// * `inner` - The underlying Zenoh publisher
+    /// * `group` - The MLS group for encryption
+    /// * `provider` - The cryptographic backend
+    /// * `identity` - The identity for signing messages
     pub fn new(
         inner: Publisher<'a>,
         group: ZenohMlsGroup,
@@ -32,6 +50,21 @@ impl<'a> MlsPublisher<'a> {
         }
     }
 
+    /// Encrypts and publishes a payload to the group.
+    ///
+    /// The payload is encrypted using MLS with the group's current state,
+    /// then published via Zenoh with the appropriate encoding.
+    ///
+    /// # Arguments
+    ///
+    /// * `payload` - The data to encrypt and publish
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if:
+    /// - Message encryption fails
+    /// - Serialization fails
+    /// - Publishing fails
     pub async fn put(&self, payload: impl Into<ZBytes>) -> Result<()> {
         let encrypted_payload = self
             .group

@@ -1,3 +1,8 @@
+//! Group coordination for managing MLS group membership over Zenoh.
+//!
+//! This module provides the [`GroupCoordinator`] type, which acts as a
+//! distribution service for handling group membership changes.
+
 use crate::error::{Error, Result};
 use crate::identity::MlsIdentity;
 use openmls::prelude::tls_codec::Serialize;
@@ -15,7 +20,21 @@ use zenoh::sample::Sample;
 use crate::group::ZenohMlsGroup;
 use crate::session::MlsSession;
 
+/// Manages group membership changes and welcome message distribution.
+///
+/// The `GroupCoordinator` monitors a group's key package subscription endpoint
+/// for new members requesting to join. When a key package is received, it:
+///
+/// 1. Validates and deserializes the key package
+/// 2. Adds the new member to the local group (creating commit and welcome)
+/// 3. Publishes the commit for existing members
+/// 4. Publishes the welcome for the new member
+///
+/// The coordinator acts as a "group manager" or distribution service. In a
+/// production deployment, this role could be centralized (single coordinator
+/// per group) or distributed (multiple coordinators with consensus).
 pub struct GroupCoordinator {
+    /// Handles for spawned async tasks.
     pub task_handles: Vec<JoinHandle<()>>,
 }
 
@@ -23,6 +42,24 @@ pub struct GroupCoordinator {
 // monitors group events (joins, leaves, or updates)
 // and reacts accordingly
 impl GroupCoordinator {
+    /// Spawns a new coordinator for the given session and key expression.
+    ///
+    /// The coordinator will:
+    /// - Subscribe to key package submissions at `{key_expr}/mls/kp`
+    /// - Process incoming join requests
+    /// - Publish commits and welcome messages
+    ///
+    /// # Arguments
+    ///
+    /// * `session` - The MLS session containing group state
+    /// * `key_expr` - The key expression identifying the group
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if:
+    /// - The group is not found in the session
+    /// - Subscriber declaration fails
+    /// - Task spawning fails
     pub async fn spawn(session: MlsSession, key_expr: &OwnedKeyExpr) -> Result<Self> {
         let group = session
             .get_group(key_expr)
@@ -40,6 +77,9 @@ impl GroupCoordinator {
         Ok(Self { task_handles })
     }
 
+    /// Spawns the async task that handles join requests.
+    ///
+    /// Subscribes to `{key_expr}/mls/kp` and processes incoming key packages.
     async fn spawn_join_handler(
         session: &MlsSession,
         group: &ZenohMlsGroup,
@@ -61,6 +101,12 @@ impl GroupCoordinator {
         }))
     }
 
+    /// Processes a key package submission from a potential new member.
+    ///
+    /// This method:
+    /// 1. Deserializes and validates the key package
+    /// 2. Adds the member to the group (creating commit and welcome)
+    /// 3. Publishes both messages to their respective endpoints
     async fn process_key_package(
         session: &MlsSession,
         group: &ZenohMlsGroup,
@@ -77,12 +123,34 @@ impl GroupCoordinator {
         Ok(())
     }
 
+    /// Deserializes and validates a key package from a Zenoh sample.
+    ///
+    /// # Arguments
+    ///
+    /// * `provider` - The cryptographic backend for validation
+    /// * `sample` - The Zenoh sample containing serialized key package bytes
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if deserialization or validation fails.
     fn deserialize_key_package(provider: &OpenMlsRustCrypto, sample: Sample) -> Result<KeyPackage> {
         let keypackage_in = KeyPackageIn::tls_deserialize_exact_bytes(&sample.payload().to_bytes())
             .map_err(|e| Error::TlsDeserialization(e))?;
         Ok(keypackage_in.validate(provider.crypto(), ProtocolVersion::Mls10)?)
     }
 
+    /// Adds a member to the local group and generates commit/welcome messages.
+    ///
+    /// # Arguments
+    ///
+    /// * `provider` - The cryptographic backend
+    /// * `identity` - The identity of the member performing the addition
+    /// * `group` - The group to add the member to
+    /// * `key_package` - The new member's validated key package
+    ///
+    /// # Returns
+    ///
+    /// A tuple of (commit message, welcome message).
     async fn add_to_local_group(
         provider: &OpenMlsRustCrypto,
         identity: &MlsIdentity,
@@ -97,6 +165,7 @@ impl GroupCoordinator {
         Ok((commit, welcome))
     }
 
+    /// Publishes a commit message to the group's commit endpoint.
     async fn put_commit(
         session: &Session,
         key_expr: &OwnedKeyExpr,
@@ -112,6 +181,7 @@ impl GroupCoordinator {
         Ok(())
     }
 
+    /// Publishes a welcome message to the new member's welcome endpoint.
     async fn put_welcome(
         session: &Session,
         key_expr: &OwnedKeyExpr,

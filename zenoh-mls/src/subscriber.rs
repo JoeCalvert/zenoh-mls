@@ -1,3 +1,8 @@
+//! MLS subscriber for encrypted message reception.
+//!
+//! This module provides the [`MlsSubscriber`] type for receiving and
+//! decrypting messages from an MLS group.
+
 use std::sync::Arc;
 
 use openmls::prelude::ProcessedMessageContent;
@@ -7,6 +12,11 @@ use zenoh::{handlers::fifo, pubsub::Subscriber, sample::Sample};
 use crate::error::{Error, Result};
 use crate::group::ZenohMlsGroup;
 
+/// An encrypted subscriber for an MLS group.
+///
+/// `MlsSubscriber` wraps a Zenoh subscriber and automatically decrypts all
+/// received messages using MLS. The decryption uses the group's current
+/// state to recover the original plaintext.
 pub struct MlsSubscriber {
     inner: Subscriber<fifo::FifoChannelHandler<Sample>>,
     group: ZenohMlsGroup,
@@ -14,6 +24,13 @@ pub struct MlsSubscriber {
 }
 
 impl MlsSubscriber {
+    /// Creates a new MLS subscriber.
+    ///
+    /// # Arguments
+    ///
+    /// * `inner` - The underlying Zenoh subscriber
+    /// * `group` - The MLS group for decryption
+    /// * `provider` - The cryptographic backend
     pub fn new(
         inner: Subscriber<fifo::FifoChannelHandler<Sample>>,
         group: ZenohMlsGroup,
@@ -26,6 +43,26 @@ impl MlsSubscriber {
         }
     }
 
+    /// Receives and decrypts the next message from the group.
+    ///
+    /// This method:
+    /// 1. Waits for the next Zenoh sample
+    /// 2. Processes the encrypted MLS message
+    /// 3. Returns the decrypted message content
+    ///
+    /// # Returns
+    ///
+    /// The [`ProcessedMessageContent`] which may contain:
+    /// - Application message data
+    /// - Staged commits (for group changes)
+    /// - Other control information
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if:
+    /// - Receiving from Zenoh fails
+    /// - MLS message processing fails
+    /// - Decryption fails
     pub async fn recv_async(&self) -> Result<ProcessedMessageContent> {
         let sample = self
             .inner

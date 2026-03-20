@@ -1,3 +1,8 @@
+//! MLS identity and credential management.
+//!
+//! This module handles the creation and management of MLS identities,
+//! which include credentials, signature keys, and key packages.
+
 use openmls::prelude::{BasicCredential, CredentialWithKey, KeyPackage, KeyPackageBundle};
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_rust_crypto::OpenMlsRustCrypto;
@@ -6,13 +11,38 @@ use openmls_traits::OpenMlsProvider;
 use crate::DEFAULT_CIPHERSUITE;
 use crate::error::{Error, Result};
 
+/// Represents an MLS participant's cryptographic identity.
+///
+/// An identity consists of:
+/// - A [`BasicCredential`] that identifies the participant
+/// - A [`SignatureKeyPair`] for signing MLS messages
+/// - A [`KeyPackageBundle`] that other members use to add this participant to groups
 pub struct MlsIdentity {
+    /// The participant's basic credential.
     pub credential: BasicCredential,
+    /// Signature keypair for signing MLS messages.
     pub signature_keys: SignatureKeyPair,
+    /// Key package bundle for group membership operations.
     pub key_package: KeyPackageBundle,
 }
 
 impl MlsIdentity {
+    /// Creates a new MLS identity from raw identity bytes.
+    ///
+    /// This generates a new signature keypair and key package based on
+    /// the provided identity bytes and the default ciphersuite.
+    ///
+    /// # Arguments
+    ///
+    /// * `provider` - The cryptographic backend for key generation
+    /// * `identity` - Raw bytes used to derive the credential (should be unique)
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if:
+    /// - Key generation fails
+    /// - Storing the signature keys fails
+    /// - Key package creation fails
     pub fn new(provider: &OpenMlsRustCrypto, identity: &[u8]) -> Result<Self> {
         let credential: BasicCredential = BasicCredential::new(identity.to_vec());
         let signature_keys = SignatureKeyPair::new(DEFAULT_CIPHERSUITE.signature_algorithm())?;
@@ -40,6 +70,7 @@ impl MlsIdentity {
         })
     }
 
+    /// Returns the credential with its associated signature key.
     pub fn credential_with_key(&self) -> CredentialWithKey {
         CredentialWithKey {
             credential: self.credential.clone().into(),

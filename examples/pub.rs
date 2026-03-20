@@ -21,7 +21,7 @@
 
 use std::io::{self, BufRead, Write};
 use zenoh::config::Config;
-use zenoh::key_expr::KeyExpr;
+use zenoh::key_expr::{KeyExpr, OwnedKeyExpr};
 use zenoh_mls::{MlsConfig, MlsSession};
 
 #[tokio::main]
@@ -30,10 +30,11 @@ async fn main() {
     println!("=====================\n");
 
     // Prompt for key expression
-    let key_expr = prompt_user("Enter key expression to publish on: ");
-    let key_expr = KeyExpr::new(&key_expr)
+    let key_expr_str = prompt_user("Enter key expression to publish on: ");
+    let key_expr: OwnedKeyExpr = KeyExpr::new(&key_expr_str)
         .expect("Invalid key expression")
-        .into_owned();
+        .into_owned()
+        .into();
 
     // Prompt for identity
     let identity = prompt_user("Enter your identity (e.g., 'alice'): ");

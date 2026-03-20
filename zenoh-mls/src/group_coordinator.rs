@@ -23,7 +23,7 @@ pub struct GroupCoordinator {
 // monitors group events (joins, leaves, or updates)
 // and reacts accordingly
 impl GroupCoordinator {
-    pub async fn spawn(session: MlsSession, key_expr: &KeyExpr<'_>) -> Result<Self> {
+    pub async fn spawn(session: MlsSession, key_expr: &OwnedKeyExpr) -> Result<Self> {
         let group = session
             .get_group(key_expr)
             .await
@@ -34,7 +34,7 @@ impl GroupCoordinator {
 
         let mut task_handles = Vec::new();
 
-        task_handles.push(Self::spawn_join_handler(&session, &group, &key_expr.to_owned()).await?);
+        task_handles.push(Self::spawn_join_handler(&session, &group, key_expr).await?);
         // TODO: handles.push(Self::spawn_leave_handler)
 
         Ok(Self { task_handles })
@@ -43,7 +43,7 @@ impl GroupCoordinator {
     async fn spawn_join_handler(
         session: &MlsSession,
         group: &ZenohMlsGroup,
-        key_expr: &KeyExpr<'_>,
+        key_expr: &OwnedKeyExpr,
     ) -> Result<JoinHandle<()>> {
         let key_expr: OwnedKeyExpr = key_expr.to_owned().into();
         let sub = session

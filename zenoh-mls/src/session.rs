@@ -66,14 +66,14 @@ impl MlsSession {
         &self.groups
     }
 
-    pub async fn get_group(&self, key_expr: &KeyExpr<'_>) -> Option<ZenohMlsGroup> {
+    pub async fn get_group(&self, key_expr: &OwnedKeyExpr) -> Option<ZenohMlsGroup> {
         let groups = self.groups.read().await;
-        groups.get(key_expr.as_keyexpr()).cloned()
+        groups.get(key_expr).cloned()
     }
 
     pub async fn declare_publisher<'a>(
         &'a self,
-        key_expr: &'a KeyExpr<'_>,
+        key_expr: &'a OwnedKeyExpr,
     ) -> Result<MlsPublisher<'a>> {
         let mls_group = ZenohMlsGroup::create_mls_group(&self.provider, &self.identity)?;
         let group = ZenohMlsGroup::new(key_expr.to_owned().into(), mls_group)?;
@@ -105,8 +105,8 @@ impl MlsSession {
         ))
     }
 
-    pub async fn declare_subscriber(&self, key_expr: &KeyExpr<'_>) -> Result<MlsSubscriber> {
-        let group = self.join_group(key_expr).await?;
+    pub async fn declare_subscriber(&self, key_expr: &OwnedKeyExpr) -> Result<MlsSubscriber> {
+        let group = self.join_or_create_group(key_expr).await?;
 
         let worker = GroupWorker::spawn(self.clone(), key_expr).await?;
         self.workers
@@ -118,9 +118,9 @@ impl MlsSession {
         Ok(MlsSubscriber::new(subscriber, group, self.provider.clone()))
     }
 
-    pub async fn put(&self, key_expr: KeyExpr<'_>, payload: impl Into<ZBytes>) -> Result<()> {
+    pub async fn put(&self, key_expr: &OwnedKeyExpr, payload: impl Into<ZBytes>) -> Result<()> {
         let group = self
-            .get_group(&key_expr)
+            .get_group(key_expr)
             .await
             .ok_or(Error::GroupNotFound(format!(
                 "Group {} not found.",
@@ -140,61 +140,39 @@ impl MlsSession {
             .map_err(|e| Error::TlsSerialization(e))?;
 
         self.inner
-            .put(&key_expr, encrypted_payload_bytes)
+            .put(key_expr, encrypted_payload_bytes)
             .encoding(Encoding::APPLICATION_OCTET_STREAM)
             .await?;
 
         Ok(())
     }
 
-    async fn join_or_create_group(&self, key_expr: &KeyExpr<'_>) -> Result<ZenohMlsGroup> {
+    async fn join_or_create_group(&self, key_expr: &OwnedKeyExpr) -> Result<ZenohMlsGroup> {
         if let Some(group) = self.get_group(key_expr).await {
             return Ok(group);
         }
 
-        if self.group_exists(key_expr).await? {
-            self.join_group(key_expr).await
-        } else {
-            let mls_group = ZenohMlsGroup::create_mls_group(&self.provider, &self.identity)?;
-            let group = ZenohMlsGroup::new(key_expr.to_owned().into(), mls_group)?;
+        match self.request_welcome(key_expr).await? {
+            Some(welcome) => self.join_group(key_expr, welcome).await,
+            None => {
+                let mls_group = ZenohMlsGroup::create_mls_group(&self.provider, &self.identity)?;
+                let group = ZenohMlsGroup::new(key_expr.to_owned().into(), mls_group)?;
 
-            // Publish group existence so subscribers can discover it
-            self.publish_group_existence(key_expr).await?;
+                //self.publish_group_existence(key_expr).await?;
 
-            self.groups
-                .write()
-                .await
-                .insert(key_expr.to_owned().into(), group.clone());
+                self.groups
+                    .write()
+                    .await
+                    .insert(key_expr.to_owned().into(), group.clone());
 
-            Ok(group)
-        }
-    }
-
-    async fn group_exists(&self, key_expr: &KeyExpr<'_>) -> Result<bool> {
-        let group_id = compute_group_id(key_expr);
-        let replies = self.inner.get(format!("mls/groups/{}", group_id)).await?;
-
-        while let Ok(reply) = replies.recv_async().await {
-            if reply.result().is_ok() {
-                return Ok(true);
+                Ok(group)
             }
         }
-
-        Ok(false)
     }
 
-    async fn publish_group_existence(&self, key_expr: &KeyExpr<'_>) -> Result<()> {
-        let group_id = compute_group_id(key_expr);
-        self.inner
-            .put(format!("mls/groups/{}", group_id), &[])
-            .await?;
-        Ok(())
-    }
-
-    async fn join_group(&self, key_expr: &KeyExpr<'_>) -> Result<ZenohMlsGroup> {
+    async fn request_welcome(&self, key_expr: &OwnedKeyExpr) -> Result<Option<Welcome>> {
         // Start waiting for welcome in background BEFORE sending key package
         // to avoid race condition where welcome arrives before we subscribe
-        let key_expr: OwnedKeyExpr = key_expr.to_owned().into();
         let welcome_task = tokio::spawn({
             let session = self.clone();
             let key_expr = key_expr.clone();
@@ -202,13 +180,19 @@ impl MlsSession {
         });
 
         // Send key package so coordinator can add us
-        self.put_key_package(&key_expr).await?;
+        self.put_key_package(key_expr).await?;
 
         // Wait for welcome message from background task
-        let welcome = welcome_task
+        match welcome_task
             .await
-            .map_err(|e| Error::UnexpectedMessageType(format!("Join task failed: {}", e)))??;
+            .map_err(|e| Error::UnexpectedMessageType(format!("Join task failed: {}", e)))?
+        {
+            Ok(welcome) => Ok(Some(welcome)),
+            Err(_) => Ok(None),
+        }
+    }
 
+    async fn join_group(&self, key_expr: &OwnedKeyExpr, welcome: Welcome) -> Result<ZenohMlsGroup> {
         let staged_welcome = StagedWelcome::new_from_welcome(
             self.provider.as_ref(),
             &MlsGroupJoinConfig::default(),
@@ -221,7 +205,10 @@ impl MlsSession {
             .map_err(Error::GroupFromStagedWelcome)?;
 
         let group = ZenohMlsGroup::new(key_expr.clone(), mls_group)?;
-        self.groups.write().await.insert(key_expr, group.clone());
+        self.groups
+            .write()
+            .await
+            .insert(key_expr.to_owned(), group.clone());
         Ok(group)
     }
 
@@ -267,5 +254,28 @@ impl MlsSession {
         self.inner.undeclare(sub).await?;
 
         Ok(welcome)
+    }
+
+    // Not sure if this method will be needed
+    async fn check_group_existence_in_queryable(&self, key_expr: &KeyExpr<'_>) -> Result<bool> {
+        let group_id = compute_group_id(key_expr);
+        let replies = self.inner.get(format!("mls/groups/{}", group_id)).await?;
+
+        while let Ok(reply) = replies.recv_async().await {
+            if reply.result().is_ok() {
+                return Ok(true);
+            }
+        }
+
+        Ok(false)
+    }
+
+    // Same, I'm not sure if this will be needed
+    async fn publish_group_existence(&self, key_expr: &OwnedKeyExpr) -> Result<()> {
+        let group_id = compute_group_id(key_expr);
+        self.inner
+            .put(format!("mls/groups/{}", group_id), &[])
+            .await?;
+        Ok(())
     }
 }

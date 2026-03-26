@@ -265,7 +265,7 @@ impl MlsSession {
         }
 
         match self
-            .request_welcome(key_expr, Duration::from_secs(1))
+            .query_for_welcome(key_expr, Duration::from_secs(1))
             .await?
         {
             Some(welcome) => self.join_group(key_expr, welcome).await,
@@ -285,11 +285,11 @@ impl MlsSession {
         }
     }
 
-    /// Requests a welcome message from existing group members.
+    /// Query the group coordinator in order to get a Welcome.
     ///
-    /// Spawns a background task to wait for a welcome message, then
-    /// publishes this participant's key package so the coordinator can
-    /// add them to the group.
+    /// Tries to get from {keyexpr}/mls/join, sending KeyPackage as payload.
+    /// If there is a group coordinator for keyexpr,
+    /// it should return the corresponding Welcome.
     ///
     /// # Arguments
     ///
@@ -301,31 +301,56 @@ impl MlsSession {
     /// `Ok(Some(welcome))` if a welcome was received,
     /// `Ok(None)` if timed out (no existing group),
     /// `Err(...)` if an error occurred.
-    async fn request_welcome(
+    async fn query_for_welcome(
         &self,
         key_expr: &OwnedKeyExpr,
         timeout_duration: Duration,
     ) -> Result<Option<Welcome>> {
-        // Start waiting for welcome in background BEFORE sending key package
-        // to avoid race condition where welcome arrives before we subscribe
-        let welcome_task = tokio::spawn({
-            let session = self.clone();
-            let key_expr = key_expr.clone();
-            async move { session.wait_for_welcome(&key_expr, timeout_duration).await }
-        });
-
-        // Send key package so coordinator can add us
-        self.put_key_package(key_expr).await?;
-
-        // Wait for welcome message from background task
-        match welcome_task
-            .await
-            .map_err(|e| Error::UnexpectedMessageType(format!("Join task failed: {}", e)))?
-        {
-            Ok(welcome) => Ok(Some(welcome)),
-            Err(_) => Ok(None),
+        let key_package_bytes = self
+            .identity
+            .key_package
+            .key_package()
+            .tls_serialize_detached()
+            .map_err(Error::TlsSerialization)?;
+    
+        let replies = self
+            .inner
+            .get(format!("{}/mls/join", key_expr.as_str()))
+            .payload(key_package_bytes)
+            .timeout(timeout_duration)
+            .await?;
+    
+        while let Ok(reply) = replies.recv_async().await {
+            match reply.result() {
+                Ok(sample) => {
+                    let payload = sample.payload().to_bytes();
+    
+                    let (mls_message, _remaining): (MlsMessageIn, &[u8]) =
+                        MlsMessageIn::tls_deserialize_bytes(&payload)
+                            .map_err(Error::TlsDeserialization)?;
+    
+                    let welcome = match mls_message.extract() {
+                        MlsMessageBodyIn::Welcome(welcome) => welcome,
+                        _ => {
+                            return Err(Error::UnexpectedMessageType(
+                                "Expected Welcome".to_string(),
+                            ));
+                        }
+                    };
+    
+                    return Ok(Some(welcome));
+                }
+                Err(err) => {
+                    return Err(Error::UnexpectedMessageType(format!(
+                        "Join query failed: {}",
+                        err
+                    )));
+                }
+            }
         }
-    }
+    
+        Ok(None)
+    }      
 
     /// Joins a group from a welcome message.
     ///
@@ -364,92 +389,6 @@ impl MlsSession {
             .await
             .insert(key_expr.to_owned(), group.clone());
         Ok(group)
-    }
-
-    /// Publishes this participant's key package to request joining a group.
-    ///
-    /// The key package is published to `{key_expr}/mls/kp` where the
-    /// coordinator monitors for new members.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if serialization or publishing fails.
-    async fn put_key_package(&self, key_expr: &OwnedKeyExpr) -> Result<()> {
-        let key_package_bytes = self
-            .identity
-            .key_package
-            .key_package()
-            .tls_serialize_detached()
-            .map_err(|e| Error::TlsSerialization(e))?;
-
-        self.inner
-            .put(format!("{0}/mls/kp", key_expr.as_str()), key_package_bytes)
-            .encoding(Encoding::APPLICATION_OCTET_STREAM)
-            .await?;
-
-        Ok(())
-    }
-
-    /// Waits for a welcome message from the group manager.
-    ///
-    /// Subscribes to `{key_expr}/mls/welcome` and waits for a welcome
-    /// message with the specified timeout.
-    ///
-    /// # Arguments
-    ///
-    /// * `key_expr` - The key expression identifying the group
-    /// * `timeout_duration` - How long to wait for the welcome
-    ///
-    /// # Returns
-    ///
-    /// The deserialized `Welcome` message.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if:
-    /// - Subscriber declaration fails
-    /// - Timeout occurs
-    /// - Deserialization fails
-    /// - Wrong message type received
-    async fn wait_for_welcome(
-        &self,
-        key_expr: &OwnedKeyExpr,
-        timeout_duration: Duration,
-    ) -> Result<Welcome> {
-        let sub = self
-            .inner
-            .declare_subscriber(format!("{0}/mls/welcome", key_expr.as_str()))
-            .await?;
-
-        let welcome_sample = match timeout(timeout_duration, sub.recv_async()).await {
-            Ok(result) => result?,
-            Err(_) => {
-                self.inner.undeclare(sub).await?;
-                return Err(Error::Timeout(
-                    "Waiting for Welcome message timed out".into(),
-                ));
-            }
-        };
-
-        let welcome_bytes = welcome_sample.payload().to_bytes();
-
-        let (mls_message, _remaining): (MlsMessageIn, &[u8]) =
-            MlsMessageIn::tls_deserialize_bytes(&welcome_bytes)
-                .map_err(|e| Error::TlsDeserialization(e))?;
-
-        let welcome = match mls_message.extract() {
-            MlsMessageBodyIn::Welcome(welcome) => welcome,
-            other => {
-                return Err(Error::UnexpectedMessageType(format!(
-                    "Expected Welcome, got {:?}",
-                    std::any::type_name_of_val(&other)
-                )));
-            }
-        };
-
-        self.inner.undeclare(sub).await?;
-
-        Ok(welcome)
     }
 
     // TODO: I'm not sure if we will really need this.

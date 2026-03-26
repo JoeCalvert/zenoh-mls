@@ -13,9 +13,9 @@ use openmls_rust_crypto::OpenMlsRustCrypto;
 use openmls_traits::OpenMlsProvider;
 use tokio::task::JoinHandle;
 use zenoh::Session;
-use zenoh::bytes::Encoding;
-use zenoh::key_expr::{KeyExpr, OwnedKeyExpr};
-use zenoh::sample::Sample;
+use zenoh::bytes::{Encoding, ZBytes};
+use zenoh::key_expr::{OwnedKeyExpr};
+use zenoh::query::Query;
 
 use crate::group::ZenohMlsGroup;
 use crate::session::MlsSession;
@@ -86,40 +86,58 @@ impl GroupCoordinator {
         key_expr: &OwnedKeyExpr,
     ) -> Result<JoinHandle<()>> {
         let key_expr: OwnedKeyExpr = key_expr.to_owned().into();
-        let sub = session
+
+        let queryable = session
             .inner()
-            .declare_subscriber(format!("{}/mls/kp", &key_expr))
+            .declare_queryable(format!("{}/mls/join", &key_expr))
             .await?;
 
         let session = session.clone();
         let group = group.clone();
 
         Ok(tokio::spawn(async move {
-            while let Ok(sample) = sub.recv_async().await {
-                let _ = Self::process_key_package(&session, &group, &key_expr, sample).await;
+            while let Ok(query) = queryable.recv_async().await {
+                if let Err(err) = Self::handle_join_query(&session, &group, &key_expr, query).await {
+                    eprintln!("join request failed: {err}");
+                }
             }
         }))
     }
+                    
 
-    /// Processes a key package submission from a potential new member.
-    ///
-    /// This method:
-    /// 1. Deserializes and validates the key package
-    /// 2. Adds the member to the group (creating commit and welcome)
-    /// 3. Publishes both messages to their respective endpoints
-    async fn process_key_package(
-        session: &MlsSession,
-        group: &ZenohMlsGroup,
-        key_expr: &OwnedKeyExpr,
-        sample: Sample,
-    ) -> Result<()> {
-        let key_expr = key_expr.to_owned();
-        let keypackage = Self::deserialize_key_package(session.provider(), sample)?;
-        let (commit, welcome) =
-            Self::add_to_local_group(session.provider(), session.identity(), group, keypackage)
-                .await?;
-        Self::put_commit(session.inner(), &key_expr, commit).await?;
-        Self::put_welcome(session.inner(), &key_expr, welcome).await?;
+    async fn handle_join_query(session: &MlsSession, group: &ZenohMlsGroup, key_expr: &OwnedKeyExpr, query: Query) -> Result<()> {
+        let payload = match query.payload() {
+            Some(payload) => payload,
+            None => {
+                let _ = query.reply_err("missing join payload, expecting keypackage").await;
+                return Ok(())
+            }
+        };
+
+        let keypackage = match Self::deserialize_key_package(session.provider(), payload) {
+            Ok(kp) => kp,
+            Err(err) => {
+                let _ = query.reply_err(err.to_string()).await;
+                return Ok(());
+            }
+        };
+
+        let (commit, welcome) = match Self::add_to_local_group(session.provider(), session.identity(), &group, keypackage).await {
+            Ok(result) => result,
+            Err(e) => {
+                let _ = query.reply_err(e.to_string()).await;
+                return Ok(());
+            }
+        };
+
+        Self::put_commit(session.inner(), key_expr, commit).await?;
+
+        let welcome_bytes = welcome
+                .tls_serialize_detached()
+                .map_err(Error::TlsSerialization)?;
+
+        query.reply(format!("{}/mls/join", key_expr.as_str()), welcome_bytes).await?;
+
         Ok(())
     }
 
@@ -128,13 +146,13 @@ impl GroupCoordinator {
     /// # Arguments
     ///
     /// * `provider` - The cryptographic backend for validation
-    /// * `sample` - The Zenoh sample containing serialized key package bytes
+    /// * `payload` - The Zenoh payload containing serialized key package bytes
     ///
     /// # Errors
     ///
     /// Returns an error if deserialization or validation fails.
-    fn deserialize_key_package(provider: &OpenMlsRustCrypto, sample: Sample) -> Result<KeyPackage> {
-        let keypackage_in = KeyPackageIn::tls_deserialize_exact_bytes(&sample.payload().to_bytes())
+    fn deserialize_key_package(provider: &OpenMlsRustCrypto, payload: &ZBytes) -> Result<KeyPackage> {
+        let keypackage_in = KeyPackageIn::tls_deserialize_exact_bytes(&payload.to_bytes())
             .map_err(|e| Error::TlsDeserialization(e))?;
         Ok(keypackage_in.validate(provider.crypto(), ProtocolVersion::Mls10)?)
     }

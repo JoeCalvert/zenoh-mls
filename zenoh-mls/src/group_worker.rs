@@ -56,6 +56,7 @@ impl GroupWorker {
         let sub = session
             .inner()
             .declare_subscriber(format!("{}/mls/commits", group.key_expr().as_str()))
+            .allowed_origin(zenoh::sample::Locality::Remote)
             .await?;
 
         let task_handle = tokio::spawn(async move {

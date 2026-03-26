@@ -65,7 +65,6 @@ impl GroupWorker {
                 {
                     eprintln!("Failed to process commit: {e}");
                 }
-                let _ = Self::process_commit(session.provider(), &group, sample).await;
             }
         });
 

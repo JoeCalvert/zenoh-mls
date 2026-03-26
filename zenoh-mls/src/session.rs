@@ -21,7 +21,6 @@ use openmls::{
 };
 use openmls_rust_crypto::OpenMlsRustCrypto;
 use tokio::sync::RwLock;
-use tokio::time::timeout;
 use zenoh::{
     Session,
     bytes::{Encoding, ZBytes},
@@ -43,6 +42,11 @@ pub struct MlsSession {
     groups: Arc<RwLock<HashMap<OwnedKeyExpr, ZenohMlsGroup>>>,
     coordinators: Arc<RwLock<HashMap<OwnedKeyExpr, GroupCoordinator>>>,
     workers: Arc<RwLock<HashMap<OwnedKeyExpr, GroupWorker>>>,
+}
+
+enum WelcomeQueryResult {
+    Welcome(Welcome),
+    NoGroup,
 }
 
 impl MlsSession {
@@ -268,8 +272,8 @@ impl MlsSession {
             .query_for_welcome(key_expr, Duration::from_secs(1))
             .await?
         {
-            Some(welcome) => self.join_group(key_expr, welcome).await,
-            None => {
+            WelcomeQueryResult::Welcome(welcome) => self.join_group(key_expr, welcome).await,
+            WelcomeQueryResult::NoGroup => {
                 let mls_group = ZenohMlsGroup::create_mls_group(&self.provider, &self.identity)?;
                 let group = ZenohMlsGroup::new(key_expr.to_owned().into(), mls_group)?;
 
@@ -305,7 +309,7 @@ impl MlsSession {
         &self,
         key_expr: &OwnedKeyExpr,
         timeout_duration: Duration,
-    ) -> Result<Option<Welcome>> {
+    ) -> Result<WelcomeQueryResult> {
         let key_package_bytes = self
             .identity
             .key_package
@@ -338,7 +342,7 @@ impl MlsSession {
                         }
                     };
     
-                    return Ok(Some(welcome));
+                    return Ok(WelcomeQueryResult::Welcome(welcome));
                 }
                 Err(err) => {
                     return Err(Error::UnexpectedMessageType(format!(
@@ -349,7 +353,7 @@ impl MlsSession {
             }
         }
     
-        Ok(None)
+        Ok(WelcomeQueryResult::NoGroup)
     }      
 
     /// Joins a group from a welcome message.

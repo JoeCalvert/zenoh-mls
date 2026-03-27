@@ -1,9 +1,13 @@
 use std::time::Duration;
 
-use openmls::{group::{MlsGroupJoinConfig, StagedWelcome}, prelude::{DeserializeBytes, MlsMessageBodyIn, MlsMessageIn, Welcome}};
+use openmls::{
+    group::{MlsGroupJoinConfig, StagedWelcome},
+    prelude::{DeserializeBytes, MlsMessageBodyIn, MlsMessageIn, Welcome},
+};
 use zenoh::key_expr::OwnedKeyExpr;
 
-use crate::{Error, Result, MlsSession, group::group::ZenohMlsGroup};
+use crate::transport::mls_keyexpr::MlsKeyExpr;
+use crate::{Error, MlsSession, Result, group::group::ZenohMlsGroup};
 use openmls::prelude::tls_codec::Serialize;
 
 enum WelcomeQueryResult {
@@ -32,129 +36,137 @@ enum WelcomeQueryResult {
 /// - Welcome request fails
 /// - Group creation fails
 /// - Joining from welcome fails
-pub(crate) async fn join_or_create_group(session: &MlsSession, key_expr: &OwnedKeyExpr) -> Result<ZenohMlsGroup> {
+pub(crate) async fn join_or_create_group(
+    session: &MlsSession,
+    key_expr: &OwnedKeyExpr,
+) -> Result<ZenohMlsGroup> {
     if let Some(group) = session.groups().get(key_expr).await {
         return Ok(group);
     }
 
-    match query_for_welcome(session, key_expr, Duration::from_secs(1))
-        .await?
-    {
+    match query_for_welcome(session, key_expr, Duration::from_secs(1)).await? {
         WelcomeQueryResult::Welcome(welcome) => join_group(session, key_expr, welcome).await,
         WelcomeQueryResult::NoGroup => {
-            let mls_group = ZenohMlsGroup::create_mls_group(&session.provider(), &session.identity())?;
+            let mls_group =
+                ZenohMlsGroup::create_mls_group(&session.provider(), &session.identity())?;
             let group = ZenohMlsGroup::new(key_expr.to_owned().into(), mls_group)?;
 
             //self.publish_group_existence(key_expr).await?;
 
-            session.groups()
-                .insert(key_expr.to_owned().into(), group.clone()).await;
+            session
+                .groups()
+                .insert(key_expr.to_owned().into(), group.clone())
+                .await;
 
             Ok(group)
         }
     }
 }
 
- /// Query the group coordinator in order to get a Welcome.
- ///
- /// Tries to get from {keyexpr}/mls/join, sending KeyPackage as payload.
- /// If there is a group coordinator for keyexpr,
- /// it should return the corresponding Welcome.
- ///
- /// # Arguments
- ///
- /// * `key_expr` - The key expression identifying the group
- /// * `timeout_duration` - How long to wait for a welcome message
- ///
- /// # Returns
- ///
- /// `Ok(Some(welcome))` if a welcome was received,
- /// `Ok(None)` if timed out (no existing group),
- /// `Err(...)` if an error occurred.
- async fn query_for_welcome(
-     session: &MlsSession,
-     key_expr: &OwnedKeyExpr,
-     timeout_duration: Duration,
- ) -> Result<WelcomeQueryResult> {
-     let key_package_bytes = session
-         .identity()
-         .key_package()
-         .tls_serialize_detached()
-         .map_err(Error::TlsSerialization)?;
- 
-     let replies = session
-         .inner()
-         .get(format!("{}/mls/join", key_expr.as_str()))
-         .payload(key_package_bytes)
-         .timeout(timeout_duration)
-         .await?;
- 
-     while let Ok(reply) = replies.recv_async().await {
-         match reply.result() {
-             Ok(sample) => {
-                 let payload = sample.payload().to_bytes();
- 
-                 let (mls_message, _remaining): (MlsMessageIn, &[u8]) =
-                     MlsMessageIn::tls_deserialize_bytes(&payload)
-                         .map_err(Error::TlsDeserialization)?;
- 
-                 let welcome = match mls_message.extract() {
-                     MlsMessageBodyIn::Welcome(welcome) => welcome,
-                     _ => {
-                         return Err(Error::UnexpectedMessageType(
-                             "Expected Welcome".to_string(),
-                         ));
-                     }
-                 };
- 
-                 return Ok(WelcomeQueryResult::Welcome(welcome));
-             }
-             Err(err) => {
-                 return Err(Error::UnexpectedMessageType(format!(
-                     "Join query failed: {}",
-                     err
-                 )));
-             }
-         }
-     }
- 
-     Ok(WelcomeQueryResult::NoGroup)
- }      
+/// Query the group coordinator in order to get a Welcome.
+///
+/// Tries to get from {keyexpr}/mls/join, sending KeyPackage as payload.
+/// If there is a group coordinator for keyexpr,
+/// it should return the corresponding Welcome.
+///
+/// # Arguments
+///
+/// * `key_expr` - The key expression identifying the group
+/// * `timeout_duration` - How long to wait for a welcome message
+///
+/// # Returns
+///
+/// `Ok(Some(welcome))` if a welcome was received,
+/// `Ok(None)` if timed out (no existing group),
+/// `Err(...)` if an error occurred.
+async fn query_for_welcome(
+    session: &MlsSession,
+    key_expr: &OwnedKeyExpr,
+    timeout_duration: Duration,
+) -> Result<WelcomeQueryResult> {
+    let mls_keyexpr = MlsKeyExpr::new(key_expr);
+    let key_package_bytes = session
+        .identity()
+        .key_package()
+        .tls_serialize_detached()
+        .map_err(Error::TlsSerialization)?;
 
- /// Joins a group from a welcome message.
- ///
- /// Creates a staged welcome from the welcome message, then
- /// constructs the MLS group and stores it.
- ///
- /// # Arguments
- ///
- /// * `key_expr` - The key expression identifying the group
- /// * `welcome` - The welcome message from the group manager
- ///
- /// # Returns
- ///
- /// The joined `ZenohMlsGroup`.
- ///
- /// # Errors
- ///
- /// Returns an error if:
- /// - Staged welcome creation fails
- /// - Group construction fails
- pub(crate) async fn join_group(session: &MlsSession, key_expr: &OwnedKeyExpr, welcome: Welcome) -> Result<ZenohMlsGroup> {
-     let staged_welcome = StagedWelcome::new_from_welcome(
-         session.provider(),
-         &MlsGroupJoinConfig::default(),
-         welcome,
-         None,
-     )?;
+    let replies = session
+        .inner()
+        .get(mls_keyexpr.join()?)
+        .payload(key_package_bytes)
+        .timeout(timeout_duration)
+        .await?;
 
-     let mls_group = staged_welcome
-         .into_group(session.provider())
-         .map_err(Error::GroupFromStagedWelcome)?;
+    while let Ok(reply) = replies.recv_async().await {
+        match reply.result() {
+            Ok(sample) => {
+                let payload = sample.payload().to_bytes();
 
-     let group = ZenohMlsGroup::new(key_expr.clone(), mls_group)?;
-     session.groups()
-         .insert(key_expr.to_owned(), group.clone())
-         .await;
-     Ok(group)
- }
+                let (mls_message, _remaining): (MlsMessageIn, &[u8]) =
+                    MlsMessageIn::tls_deserialize_bytes(&payload)
+                        .map_err(Error::TlsDeserialization)?;
+
+                let welcome = match mls_message.extract() {
+                    MlsMessageBodyIn::Welcome(welcome) => welcome,
+                    _ => {
+                        return Err(Error::UnexpectedMessageType("Expected Welcome".to_string()));
+                    }
+                };
+
+                return Ok(WelcomeQueryResult::Welcome(welcome));
+            }
+            Err(err) => {
+                return Err(Error::UnexpectedMessageType(format!(
+                    "Join query failed: {}",
+                    err
+                )));
+            }
+        }
+    }
+
+    Ok(WelcomeQueryResult::NoGroup)
+}
+
+/// Joins a group from a welcome message.
+///
+/// Creates a staged welcome from the welcome message, then
+/// constructs the MLS group and stores it.
+///
+/// # Arguments
+///
+/// * `key_expr` - The key expression identifying the group
+/// * `welcome` - The welcome message from the group manager
+///
+/// # Returns
+///
+/// The joined `ZenohMlsGroup`.
+///
+/// # Errors
+///
+/// Returns an error if:
+/// - Staged welcome creation fails
+/// - Group construction fails
+pub(crate) async fn join_group(
+    session: &MlsSession,
+    key_expr: &OwnedKeyExpr,
+    welcome: Welcome,
+) -> Result<ZenohMlsGroup> {
+    let staged_welcome = StagedWelcome::new_from_welcome(
+        session.provider(),
+        &MlsGroupJoinConfig::default(),
+        welcome,
+        None,
+    )?;
+
+    let mls_group = staged_welcome
+        .into_group(session.provider())
+        .map_err(Error::GroupFromStagedWelcome)?;
+
+    let group = ZenohMlsGroup::new(key_expr.clone(), mls_group)?;
+    session
+        .groups()
+        .insert(key_expr.to_owned(), group.clone())
+        .await;
+    Ok(group)
+}

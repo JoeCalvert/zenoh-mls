@@ -88,6 +88,13 @@ pub enum Error {
 
     #[error("Zenoh undeclare failed")]
     ZenohUndeclare(#[source] zenoh::Error),
+    
+    #[error("Invalid Zenoh key expression `{key_expr}`")]
+    ZenohInvalidKeyExpression {
+        key_expr: String,
+        #[source]
+        source: zenoh::Error,
+    },
 
     #[error("Operation timed out: {0}")]
     Timeout(String),

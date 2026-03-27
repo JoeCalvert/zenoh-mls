@@ -14,11 +14,12 @@ use openmls_traits::OpenMlsProvider;
 use tokio::task::JoinHandle;
 use zenoh::Session;
 use zenoh::bytes::{Encoding, ZBytes};
-use zenoh::key_expr::{OwnedKeyExpr};
+use zenoh::key_expr::OwnedKeyExpr;
 use zenoh::query::Query;
 
-use crate::group::group::ZenohMlsGroup;
 use crate::api::session::MlsSession;
+use crate::group::group::ZenohMlsGroup;
+use crate::transport::mls_keyexpr::MlsKeyExpr;
 
 /// Manages group membership changes and welcome message distribution.
 ///
@@ -86,10 +87,11 @@ impl MembershipService {
         key_expr: &OwnedKeyExpr,
     ) -> Result<JoinHandle<()>> {
         let key_expr: OwnedKeyExpr = key_expr.to_owned().into();
+        let mls_keyexpr = MlsKeyExpr::new(&key_expr);
 
         let queryable = session
             .inner()
-            .declare_queryable(format!("{}/mls/join", &key_expr))
+            .declare_queryable(mls_keyexpr.join()?)
             .await?;
 
         let session = session.clone();
@@ -97,20 +99,28 @@ impl MembershipService {
 
         Ok(tokio::spawn(async move {
             while let Ok(query) = queryable.recv_async().await {
-                if let Err(err) = Self::handle_join_query(&session, &group, &key_expr, query).await {
+                if let Err(err) = Self::handle_join_query(&session, &group, &key_expr, query).await
+                {
                     eprintln!("join request failed: {err}");
                 }
             }
         }))
     }
-                    
 
-    async fn handle_join_query(session: &MlsSession, group: &ZenohMlsGroup, key_expr: &OwnedKeyExpr, query: Query) -> Result<()> {
+    async fn handle_join_query(
+        session: &MlsSession,
+        group: &ZenohMlsGroup,
+        key_expr: &OwnedKeyExpr,
+        query: Query,
+    ) -> Result<()> {
+        let mls_keyexpr = MlsKeyExpr::new(key_expr);
         let payload = match query.payload() {
             Some(payload) => payload,
             None => {
-                let _ = query.reply_err("missing join payload, expecting keypackage").await;
-                return Ok(())
+                let _ = query
+                    .reply_err("missing join payload, expecting keypackage")
+                    .await;
+                return Ok(());
             }
         };
 
@@ -122,7 +132,14 @@ impl MembershipService {
             }
         };
 
-        let (commit, welcome) = match Self::add_to_local_group(session.provider(), session.identity(), &group, keypackage).await {
+        let (commit, welcome) = match Self::add_to_local_group(
+            session.provider(),
+            session.identity(),
+            &group,
+            keypackage,
+        )
+        .await
+        {
             Ok(result) => result,
             Err(e) => {
                 let _ = query.reply_err(e.to_string()).await;
@@ -133,10 +150,10 @@ impl MembershipService {
         Self::put_commit(session.inner(), key_expr, commit).await?;
 
         let welcome_bytes = welcome
-                .tls_serialize_detached()
-                .map_err(Error::TlsSerialization)?;
+            .tls_serialize_detached()
+            .map_err(Error::TlsSerialization)?;
 
-        query.reply(format!("{}/mls/join", key_expr.as_str()), welcome_bytes).await?;
+        query.reply(mls_keyexpr.join()?, welcome_bytes).await?;
 
         Ok(())
     }
@@ -151,7 +168,10 @@ impl MembershipService {
     /// # Errors
     ///
     /// Returns an error if deserialization or validation fails.
-    fn deserialize_key_package(provider: &OpenMlsRustCrypto, payload: &ZBytes) -> Result<KeyPackage> {
+    fn deserialize_key_package(
+        provider: &OpenMlsRustCrypto,
+        payload: &ZBytes,
+    ) -> Result<KeyPackage> {
         let keypackage_in = KeyPackageIn::tls_deserialize_exact_bytes(&payload.to_bytes())
             .map_err(|e| Error::TlsDeserialization(e))?;
         Ok(keypackage_in.validate(provider.crypto(), ProtocolVersion::Mls10)?)
@@ -189,11 +209,12 @@ impl MembershipService {
         key_expr: &OwnedKeyExpr,
         commit: MlsMessageOut,
     ) -> Result<()> {
+        let mls_keyexpr = MlsKeyExpr::new(key_expr);
         let commit_bytes = commit
             .tls_serialize_detached()
             .map_err(|e| Error::TlsSerialization(e))?;
         session
-            .put(format!("{}/mls/commits", key_expr), commit_bytes)
+            .put(mls_keyexpr.commits()?, commit_bytes)
             .encoding(Encoding::APPLICATION_OCTET_STREAM)
             .await?;
         Ok(())
@@ -205,11 +226,12 @@ impl MembershipService {
         key_expr: &OwnedKeyExpr,
         welcome: MlsMessageOut,
     ) -> Result<()> {
+        let mls_keyexpr = MlsKeyExpr::new(key_expr);
         let welcome_bytes = welcome
             .tls_serialize_detached()
             .map_err(|e| Error::TlsSerialization(e))?;
         session
-            .put(format!("{}/mls/welcome", key_expr), welcome_bytes)
+            .put(mls_keyexpr.welcome()?, welcome_bytes)
             .encoding(Encoding::APPLICATION_OCTET_STREAM)
             .await?;
         Ok(())

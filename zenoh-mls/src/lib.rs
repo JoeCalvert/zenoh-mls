@@ -15,6 +15,7 @@ mod group;
 mod config;
 mod error;
 mod membership;
+mod transport;
 
 /// Default ciphersuite for MLS operations.
 // TODO: Make the ciphersuite configurable

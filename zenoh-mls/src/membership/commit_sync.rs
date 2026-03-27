@@ -7,12 +7,13 @@ use openmls::prelude::tls_codec::Deserialize;
 use openmls::prelude::{MlsMessageIn, ProcessedMessageContent, ProtocolMessage, Sender};
 use openmls_rust_crypto::OpenMlsRustCrypto;
 use tokio::task::JoinHandle;
-use zenoh::key_expr::{OwnedKeyExpr};
+use zenoh::key_expr::OwnedKeyExpr;
 use zenoh::sample::Sample;
 
+use crate::api::session::MlsSession;
 use crate::error::{Error, Result};
 use crate::group::group::ZenohMlsGroup;
-use crate::api::session::MlsSession;
+use crate::transport::mls_keyexpr::MlsKeyExpr;
 
 /// Processes MLS commits to maintain group state synchronization.
 ///
@@ -52,10 +53,11 @@ impl CommitSync {
                 "Group {} not found.",
                 key_expr
             )))?;
+        let mls_keyexpr = MlsKeyExpr::new(key_expr);
 
         let sub = session
             .inner()
-            .declare_subscriber(format!("{}/mls/commits", group.key_expr().as_str()))
+            .declare_subscriber(mls_keyexpr.commits()?)
             .allowed_origin(zenoh::sample::Locality::Remote)
             .await?;
 

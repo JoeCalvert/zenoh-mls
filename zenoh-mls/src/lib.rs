@@ -10,15 +10,13 @@
 //!   send encrypted messages using [`MlsPublisher`] and receive using [`MlsSubscriber`].
 use openmls::prelude::Ciphersuite;
 
+mod api;
 mod config;
 mod error;
 mod group;
 mod group_coordinator;
 mod group_worker;
 mod identity;
-mod publisher;
-mod session;
-mod subscriber;
 
 /// Default ciphersuite for MLS operations.
 // TODO: Make the ciphersuite configurable
@@ -26,7 +24,8 @@ const DEFAULT_CIPHERSUITE: Ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_AES128
 
 pub use config::MlsConfig;
 pub use error::{Error, Result};
-pub use publisher::MlsPublisher;
-pub use subscriber::MlsSubscriber;
 
-pub use session::MlsSession;
+pub use api::session::MlsSession;
+pub use api::publisher::MlsPublisher;
+pub use api::subscriber::MlsSubscriber;
+

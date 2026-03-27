@@ -12,8 +12,8 @@ use crate::{
     config::MlsConfig,
     group::{ZenohMlsGroup, compute_group_id},
     identity::MlsIdentity,
-    publisher::MlsPublisher,
-    subscriber::MlsSubscriber,
+    api::publisher::MlsPublisher,
+    api::subscriber::MlsSubscriber,
 };
 use openmls::{
     group::{MlsGroupJoinConfig, StagedWelcome},

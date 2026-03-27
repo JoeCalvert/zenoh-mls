@@ -18,7 +18,7 @@ use zenoh::key_expr::{OwnedKeyExpr};
 use zenoh::query::Query;
 
 use crate::group::ZenohMlsGroup;
-use crate::session::MlsSession;
+use crate::api::session::MlsSession;
 
 /// Manages group membership changes and welcome message distribution.
 ///

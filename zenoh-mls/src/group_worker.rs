@@ -12,7 +12,7 @@ use zenoh::sample::Sample;
 
 use crate::error::{Error, Result};
 use crate::group::ZenohMlsGroup;
-use crate::session::MlsSession;
+use crate::api::session::MlsSession;
 
 /// Processes MLS commits to maintain group state synchronization.
 ///

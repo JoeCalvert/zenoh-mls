@@ -13,7 +13,7 @@ use zenoh::{
 };
 
 use crate::error::{Error, Result};
-use crate::{group::ZenohMlsGroup, identity::MlsIdentity};
+use crate::{group::group::ZenohMlsGroup, group::identity::MlsIdentity};
 
 /// An encrypted publisher for an MLS group.
 ///

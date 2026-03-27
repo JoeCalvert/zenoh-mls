@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use crate::error::{Error, Result};
-use crate::{DEFAULT_CIPHERSUITE, identity::MlsIdentity};
+use crate::{DEFAULT_CIPHERSUITE, group::identity::MlsIdentity};
 use openmls::group::StagedCommit;
 use openmls::prelude::group_info::GroupInfo;
 use openmls::prelude::tls_codec::Deserialize;

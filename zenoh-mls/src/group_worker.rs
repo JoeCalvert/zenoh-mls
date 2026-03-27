@@ -7,11 +7,11 @@ use openmls::prelude::tls_codec::Deserialize;
 use openmls::prelude::{MlsMessageIn, ProcessedMessageContent, ProtocolMessage, Sender};
 use openmls_rust_crypto::OpenMlsRustCrypto;
 use tokio::task::JoinHandle;
-use zenoh::key_expr::{KeyExpr, OwnedKeyExpr};
+use zenoh::key_expr::{OwnedKeyExpr};
 use zenoh::sample::Sample;
 
 use crate::error::{Error, Result};
-use crate::group::ZenohMlsGroup;
+use crate::group::group::ZenohMlsGroup;
 use crate::api::session::MlsSession;
 
 /// Processes MLS commits to maintain group state synchronization.

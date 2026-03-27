@@ -11,12 +11,11 @@
 use openmls::prelude::Ciphersuite;
 
 mod api;
+mod group;
 mod config;
 mod error;
-mod group;
 mod group_coordinator;
 mod group_worker;
-mod identity;
 
 /// Default ciphersuite for MLS operations.
 // TODO: Make the ciphersuite configurable
@@ -25,7 +24,8 @@ const DEFAULT_CIPHERSUITE: Ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_AES128
 pub use config::MlsConfig;
 pub use error::{Error, Result};
 
+// The goal of the public API of zenoh-mls is to be transparent
+// with respect to Zenoh original APIs.
 pub use api::session::MlsSession;
 pub use api::publisher::MlsPublisher;
 pub use api::subscriber::MlsSubscriber;
-

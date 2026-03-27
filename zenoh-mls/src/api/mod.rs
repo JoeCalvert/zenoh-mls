@@ -1,6 +1,6 @@
-pub mod session;
-pub mod publisher;
-pub mod subscriber;
+pub(crate) mod session;
+pub(crate) mod publisher;
+pub(crate) mod subscriber;
 
 pub use session::MlsSession;
 pub use publisher::MlsPublisher;

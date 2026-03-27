@@ -10,8 +10,8 @@ use crate::group_coordinator::GroupCoordinator;
 use crate::group_worker::GroupWorker;
 use crate::{
     config::MlsConfig,
-    group::{ZenohMlsGroup, compute_group_id},
-    identity::MlsIdentity,
+    group::{group::ZenohMlsGroup, group::compute_group_id},
+    group::identity::MlsIdentity,
     api::publisher::MlsPublisher,
     api::subscriber::MlsSubscriber,
 };

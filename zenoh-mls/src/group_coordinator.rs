@@ -4,7 +4,7 @@
 //! distribution service for handling group membership changes.
 
 use crate::error::{Error, Result};
-use crate::identity::MlsIdentity;
+use crate::group::identity::MlsIdentity;
 use openmls::prelude::tls_codec::Serialize;
 use openmls::prelude::{
     DeserializeBytes, KeyPackage, KeyPackageIn, MlsMessageOut, ProtocolVersion,
@@ -17,7 +17,7 @@ use zenoh::bytes::{Encoding, ZBytes};
 use zenoh::key_expr::{OwnedKeyExpr};
 use zenoh::query::Query;
 
-use crate::group::ZenohMlsGroup;
+use crate::group::group::ZenohMlsGroup;
 use crate::api::session::MlsSession;
 
 /// Manages group membership changes and welcome message distribution.

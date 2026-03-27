@@ -6,8 +6,8 @@
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use crate::error::{Error, Result};
 use crate::group::registry::{GroupRegistry};
-use crate::group_coordinator::GroupCoordinator;
-use crate::group_worker::GroupWorker;
+use crate::membership::membership_service::MembershipService;
+use crate::membership::commit_sync::CommitSync;
 use crate::membership::join::join_or_create_group;
 use crate::{
     config::MlsConfig,
@@ -41,8 +41,8 @@ pub struct MlsSession {
     provider: Arc<OpenMlsRustCrypto>,
     identity: Arc<MlsIdentity>,
     groups: Arc<GroupRegistry>,
-    coordinators: Arc<RwLock<HashMap<OwnedKeyExpr, GroupCoordinator>>>,
-    workers: Arc<RwLock<HashMap<OwnedKeyExpr, GroupWorker>>>,
+    coordinators: Arc<RwLock<HashMap<OwnedKeyExpr, MembershipService>>>,
+    workers: Arc<RwLock<HashMap<OwnedKeyExpr, CommitSync>>>,
 }
 
 impl MlsSession {
@@ -123,13 +123,13 @@ impl MlsSession {
             .insert(key_expr.to_owned().into(), group.clone()).await;
 
         // As group manager, spawn coordinator to handle joins
-        let coordinator = GroupCoordinator::spawn(self.clone(), key_expr).await?;
+        let coordinator = MembershipService::spawn(self.clone(), key_expr).await?;
         self.coordinators
             .write()
             .await
             .insert(key_expr.to_owned().into(), coordinator);
 
-        let worker = GroupWorker::spawn(self.clone(), key_expr).await?;
+        let worker = CommitSync::spawn(self.clone(), key_expr).await?;
         self.workers
             .write()
             .await
@@ -163,7 +163,7 @@ impl MlsSession {
     pub async fn declare_subscriber(&self, key_expr: &OwnedKeyExpr) -> Result<MlsSubscriber> {
         let group = join_or_create_group(self, key_expr).await?;
 
-        let worker = GroupWorker::spawn(self.clone(), key_expr).await?;
+        let worker = CommitSync::spawn(self.clone(), key_expr).await?;
         self.workers
             .write()
             .await

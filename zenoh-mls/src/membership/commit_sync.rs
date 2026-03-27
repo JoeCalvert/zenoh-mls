@@ -21,13 +21,13 @@ use crate::api::session::MlsSession;
 ///
 /// Each group member runs a worker to stay synchronized with group changes.
 /// ```
-pub struct GroupWorker {
+pub(crate) struct CommitSync {
     /// Handle for the spawned async task.
     task_handle: JoinHandle<()>,
 }
 
 // GroupWorker monitors commits on a given group and updates local MlsGroups accordingly
-impl GroupWorker {
+impl CommitSync {
     /// Spawns a new worker for the given session and key expression.
     ///
     /// The worker subscribes to `{key_expr}/mls/commits` and processes

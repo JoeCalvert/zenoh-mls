@@ -14,8 +14,6 @@ mod api;
 mod group;
 mod config;
 mod error;
-mod group_coordinator;
-mod group_worker;
 mod membership;
 
 /// Default ciphersuite for MLS operations.

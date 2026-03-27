@@ -33,7 +33,7 @@ use crate::api::session::MlsSession;
 /// The coordinator acts as a "group manager" or distribution service. In a
 /// production deployment, this role could be centralized (single coordinator
 /// per group) or distributed (multiple coordinators with consensus).
-pub struct GroupCoordinator {
+pub(crate) struct MembershipService {
     /// Handles for spawned async tasks.
     pub task_handles: Vec<JoinHandle<()>>,
 }
@@ -41,7 +41,7 @@ pub struct GroupCoordinator {
 // GroupCoordinator acts as a Distribution Service, and
 // monitors group events (joins, leaves, or updates)
 // and reacts accordingly
-impl GroupCoordinator {
+impl MembershipService {
     /// Spawns a new coordinator for the given session and key expression.
     ///
     /// The coordinator will:

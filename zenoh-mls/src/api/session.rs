@@ -4,17 +4,18 @@
 //! MLS-over-Zenoh communication.
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
+
 use crate::error::{Error, Result};
-use crate::group::registry::{GroupRegistry};
-use crate::membership::membership_service::MembershipService;
+use crate::group::registry::GroupRegistry;
 use crate::membership::commit_sync::CommitSync;
 use crate::membership::join::join_or_create_group;
+use crate::membership::membership_service::MembershipService;
 use crate::{
-    config::MlsConfig,
-    group::{group::ZenohMlsGroup, group::compute_group_id},
-    group::identity::MlsIdentity,
     api::publisher::MlsPublisher,
     api::subscriber::MlsSubscriber,
+    config::MlsConfig,
+    group::identity::MlsIdentity,
+    group::{group::ZenohMlsGroup, group::compute_group_id},
 };
 use openmls::{
     group::{MlsGroupJoinConfig, StagedWelcome},
@@ -34,7 +35,7 @@ use zenoh::{
 /// - The underlying Zenoh session
 /// - Cryptographic provider and identity
 /// - Group state (mapping key expressions to MLS groups)
-/// - Coordinators and workers for each group
+/// - Join services and commit synchronizers for each group
 #[derive(Clone)]
 pub struct MlsSession {
     inner: Arc<Session>,
@@ -93,7 +94,7 @@ impl MlsSession {
     pub fn identity(&self) -> &MlsIdentity {
         &self.identity
     }
-    
+
     pub fn groups(&self) -> &Arc<GroupRegistry> {
         &self.groups
     }
@@ -112,7 +113,7 @@ impl MlsSession {
     ///
     /// Returns an error if:
     /// - Group join/creation fails
-    /// - Coordinator or worker spawning fails
+    /// - Membership service or commit synchronizer spawning fails
     /// - Zenoh publisher declaration fails
     pub async fn declare_publisher<'a>(
         &'a self,
@@ -120,9 +121,10 @@ impl MlsSession {
     ) -> Result<MlsPublisher<'a>> {
         let group = join_or_create_group(self, key_expr).await?;
         self.groups
-            .insert(key_expr.to_owned().into(), group.clone()).await;
+            .insert(key_expr.to_owned().into(), group.clone())
+            .await;
 
-        // As group manager, spawn coordinator to handle joins
+        // Spawn the membership service to handle joins
         let coordinator = MembershipService::spawn(self.clone(), key_expr).await?;
         self.coordinators
             .write()
@@ -158,7 +160,7 @@ impl MlsSession {
     ///
     /// Returns an error if:
     /// - Group join/creation fails
-    /// - Worker spawning fails
+    /// - Commit synchronizer spawning fails
     /// - Zenoh subscriber declaration fails
     pub async fn declare_subscriber(&self, key_expr: &OwnedKeyExpr) -> Result<MlsSubscriber> {
         let group = join_or_create_group(self, key_expr).await?;
@@ -190,7 +192,8 @@ impl MlsSession {
     /// - Encryption fails
     /// - Publishing fails
     pub async fn put(&self, key_expr: &OwnedKeyExpr, payload: impl Into<ZBytes>) -> Result<()> {
-        let group = self.groups
+        let group = self
+            .groups
             .get(key_expr)
             .await
             .ok_or(Error::GroupNotFound(format!(
@@ -217,7 +220,7 @@ impl MlsSession {
 
         Ok(())
     }
-    
+
     pub(crate) async fn get_group(&self, key_expr: &OwnedKeyExpr) -> Option<ZenohMlsGroup> {
         self.groups.get(key_expr).await
     }

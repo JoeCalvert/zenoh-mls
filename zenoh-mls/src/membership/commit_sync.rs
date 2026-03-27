@@ -1,6 +1,7 @@
-//! Group worker for general MLS operations common to all members (like processing group commits).
+//! Commit synchronization for general MLS operations common to all members
+//! (like processing group commits).
 //!
-//! This module provides the [`GroupWorker`] type, which monitors and processes
+//! This module provides the [`CommitSync`] type, which monitors and processes
 //! MLS commits to keep the local group state synchronized.
 
 use openmls::prelude::tls_codec::Deserialize;
@@ -17,21 +18,18 @@ use crate::transport::mls_keyexpr::MlsKeyExpr;
 
 /// Processes MLS commits to maintain group state synchronization.
 ///
-/// The `GroupWorker` subscribes to commit messages from other group members
-/// and processes them to update the local group state. For each commit:
-///
-/// Each group member runs a worker to stay synchronized with group changes.
-/// ```
+/// `CommitSync` subscribes to commit messages from other group members and
+/// processes them to update the local group state.
 pub(crate) struct CommitSync {
     /// Handle for the spawned async task.
     task_handle: JoinHandle<()>,
 }
 
-// GroupWorker monitors commits on a given group and updates local MlsGroups accordingly
+// CommitSync monitors commits on a given group and updates local MlsGroups accordingly
 impl CommitSync {
-    /// Spawns a new worker for the given session and key expression.
+    /// Spawns a new commit synchronizer for the given session and key expression.
     ///
-    /// The worker subscribes to `{key_expr}/mls/commits` and processes
+    /// The synchronizer subscribes to `{key_expr}/mls/commits` and processes
     /// incoming commit messages in a background task.
     ///
     /// # Arguments

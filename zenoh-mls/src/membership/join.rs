@@ -63,11 +63,11 @@ pub(crate) async fn join_or_create_group(
     }
 }
 
-/// Query the group coordinator in order to get a Welcome.
+/// Query the group's join endpoint in order to get a Welcome.
 ///
-/// Tries to get from {keyexpr}/mls/join, sending KeyPackage as payload.
-/// If there is a group coordinator for keyexpr,
-/// it should return the corresponding Welcome.
+/// Tries to get from `{key_expr}/mls/join`, sending a KeyPackage as the
+/// payload. If a membership service is listening for the key expression, it
+/// should return the corresponding Welcome.
 ///
 /// # Arguments
 ///
@@ -136,7 +136,7 @@ async fn query_for_welcome(
 /// # Arguments
 ///
 /// * `key_expr` - The key expression identifying the group
-/// * `welcome` - The welcome message from the group manager
+/// * `welcome` - The welcome message from the membership service
 ///
 /// # Returns
 ///

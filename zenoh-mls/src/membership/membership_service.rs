@@ -1,6 +1,6 @@
-//! Group coordination for managing MLS group membership over Zenoh.
+//! Membership service for managing MLS group membership over Zenoh.
 //!
-//! This module provides the [`GroupCoordinator`] type, which acts as a
+//! This module provides the [`MembershipService`] type, which acts as a
 //! distribution service for handling group membership changes.
 
 use crate::error::{Error, Result};
@@ -23,30 +23,30 @@ use crate::transport::mls_keyexpr::MlsKeyExpr;
 
 /// Manages group membership changes and welcome message distribution.
 ///
-/// The `GroupCoordinator` monitors a group's key package subscription endpoint
-/// for new members requesting to join. When a key package is received, it:
+/// The `MembershipService` monitors a group's join queryable endpoint for new
+/// members requesting to join. When a key package is received, it:
 ///
 /// 1. Validates and deserializes the key package
 /// 2. Adds the new member to the local group (creating commit and welcome)
 /// 3. Publishes the commit for existing members
 /// 4. Publishes the welcome for the new member
 ///
-/// The coordinator acts as a "group manager" or distribution service. In a
-/// production deployment, this role could be centralized (single coordinator
-/// per group) or distributed (multiple coordinators with consensus).
+/// The service acts as a "group manager" or distribution service. In a
+/// production deployment, this role could be centralized (single service per
+/// group) or distributed (multiple services with consensus).
 pub(crate) struct MembershipService {
     /// Handles for spawned async tasks.
     pub task_handles: Vec<JoinHandle<()>>,
 }
 
-// GroupCoordinator acts as a Distribution Service, and
+// MembershipService acts as a distribution service, and
 // monitors group events (joins, leaves, or updates)
 // and reacts accordingly
 impl MembershipService {
-    /// Spawns a new coordinator for the given session and key expression.
+    /// Spawns a new membership service for the given session and key expression.
     ///
-    /// The coordinator will:
-    /// - Subscribe to key package submissions at `{key_expr}/mls/kp`
+    /// The service will:
+    /// - Declare a join queryable at `{key_expr}/mls/join`
     /// - Process incoming join requests
     /// - Publish commits and welcome messages
     ///
@@ -80,7 +80,7 @@ impl MembershipService {
 
     /// Spawns the async task that handles join requests.
     ///
-    /// Subscribes to `{key_expr}/mls/kp` and processes incoming key packages.
+    /// Declares `{key_expr}/mls/join` and processes incoming key packages.
     async fn spawn_join_handler(
         session: &MlsSession,
         group: &ZenohMlsGroup,

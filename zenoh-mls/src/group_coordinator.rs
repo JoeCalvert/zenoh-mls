@@ -176,7 +176,7 @@ impl GroupCoordinator {
         key_package: KeyPackage,
     ) -> Result<(MlsMessageOut, MlsMessageOut)> {
         let (commit, welcome, _group_info) = group
-            .add_members(provider, &identity.signature_keys, &[key_package])
+            .add_members(provider, &identity.signature_keys(), &[key_package])
             .await?;
 
         group.merge_pending_commit(provider).await?;

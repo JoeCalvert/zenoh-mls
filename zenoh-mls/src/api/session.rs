@@ -225,7 +225,7 @@ impl MlsSession {
         let encrypted_payload = group
             .create_message(
                 &self.provider,
-                &self.identity.signature_keys,
+                self.identity.signature_keys(),
                 payload.into().to_bytes().as_ref(),
             )
             .await?;
@@ -312,7 +312,6 @@ impl MlsSession {
     ) -> Result<WelcomeQueryResult> {
         let key_package_bytes = self
             .identity
-            .key_package
             .key_package()
             .tls_serialize_detached()
             .map_err(Error::TlsSerialization)?;

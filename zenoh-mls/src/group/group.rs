@@ -63,7 +63,7 @@ impl ZenohMlsGroup {
             .use_ratchet_tree_extension(true)
             .build(
                 provider,
-                &identity.signature_keys,
+                identity.signature_keys(),
                 identity.credential_with_key().clone(),
             )?;
 

@@ -20,11 +20,11 @@ use crate::error::{Error, Result};
 #[derive(Debug)]
 pub struct MlsIdentity {
     /// The participant's basic credential.
-    pub credential: BasicCredential,
+    credential: BasicCredential,
     /// Signature keypair for signing MLS messages.
-    pub signature_keys: SignatureKeyPair,
+    signature_keys: SignatureKeyPair,
     /// Key package bundle for group membership operations.
-    pub key_package: KeyPackageBundle,
+    key_package: KeyPackageBundle,
 }
 
 impl MlsIdentity {
@@ -77,6 +77,14 @@ impl MlsIdentity {
             credential: self.credential.clone().into(),
             signature_key: self.signature_keys.public().into(),
         }
+    }
+    
+    pub fn signature_keys(&self) -> &SignatureKeyPair {
+        &self.signature_keys
+    }
+    
+    pub fn key_package(&self) -> &KeyPackage {
+        &self.key_package.key_package()
     }
 }
 

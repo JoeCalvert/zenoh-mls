@@ -70,7 +70,7 @@ impl<'a> MlsPublisher<'a> {
             .group
             .create_message(
                 &self.provider,
-                &self.identity.signature_keys,
+                self.identity.signature_keys(),
                 payload.into().to_bytes().as_ref(),
             )
             .await?;

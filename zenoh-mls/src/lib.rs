@@ -11,10 +11,10 @@
 use openmls::prelude::Ciphersuite;
 
 mod api;
-mod group;
 mod config;
 mod error;
 mod membership;
+mod mls;
 mod transport;
 
 /// Default ciphersuite for MLS operations.
@@ -26,6 +26,6 @@ pub use error::{Error, Result};
 
 // The goal of the public API of zenoh-mls is to be transparent
 // with respect to Zenoh original APIs.
-pub use api::session::MlsSession;
 pub use api::publisher::MlsPublisher;
+pub use api::session::MlsSession;
 pub use api::subscriber::MlsSubscriber;

@@ -4,7 +4,7 @@
 //! distribution service for handling group membership changes.
 
 use crate::error::{Error, Result};
-use crate::group::identity::MlsIdentity;
+use crate::mls::identity::MlsIdentity;
 use openmls::prelude::tls_codec::Serialize;
 use openmls::prelude::{
     DeserializeBytes, KeyPackage, KeyPackageIn, MlsMessageOut, ProtocolVersion,
@@ -18,8 +18,8 @@ use zenoh::key_expr::OwnedKeyExpr;
 use zenoh::query::Query;
 
 use crate::api::session::MlsSession;
-use crate::group::group::ZenohMlsGroup;
-use crate::transport::mls_keyexpr::MlsKeyExpr;
+use crate::mls::group::ZenohMlsGroup;
+use crate::transport::keyexprs::MlsKeyExpr;
 
 /// Manages group membership changes and welcome message distribution.
 ///
@@ -86,7 +86,7 @@ impl MembershipService {
         group: &ZenohMlsGroup,
         key_expr: &OwnedKeyExpr,
     ) -> Result<JoinHandle<()>> {
-        let key_expr: OwnedKeyExpr = key_expr.to_owned().into();
+        let key_expr: OwnedKeyExpr = key_expr.to_owned();
         let mls_keyexpr = MlsKeyExpr::new(&key_expr);
 
         let queryable = session
@@ -135,7 +135,7 @@ impl MembershipService {
         let (commit, welcome) = match Self::add_to_local_group(
             session.provider(),
             session.identity(),
-            &group,
+            group,
             keypackage,
         )
         .await
@@ -173,7 +173,7 @@ impl MembershipService {
         payload: &ZBytes,
     ) -> Result<KeyPackage> {
         let keypackage_in = KeyPackageIn::tls_deserialize_exact_bytes(&payload.to_bytes())
-            .map_err(|e| Error::TlsDeserialization(e))?;
+            .map_err(Error::TlsDeserialization)?;
         Ok(keypackage_in.validate(provider.crypto(), ProtocolVersion::Mls10)?)
     }
 
@@ -196,7 +196,7 @@ impl MembershipService {
         key_package: KeyPackage,
     ) -> Result<(MlsMessageOut, MlsMessageOut)> {
         let (commit, welcome, _group_info) = group
-            .add_members(provider, &identity.signature_keys(), &[key_package])
+            .add_members(provider, identity.signature_keys(), &[key_package])
             .await?;
 
         group.merge_pending_commit(provider).await?;
@@ -212,26 +212,9 @@ impl MembershipService {
         let mls_keyexpr = MlsKeyExpr::new(key_expr);
         let commit_bytes = commit
             .tls_serialize_detached()
-            .map_err(|e| Error::TlsSerialization(e))?;
+            .map_err(Error::TlsSerialization)?;
         session
             .put(mls_keyexpr.commits()?, commit_bytes)
-            .encoding(Encoding::APPLICATION_OCTET_STREAM)
-            .await?;
-        Ok(())
-    }
-
-    /// Publishes a welcome message to the new member's welcome endpoint.
-    async fn put_welcome(
-        session: &Session,
-        key_expr: &OwnedKeyExpr,
-        welcome: MlsMessageOut,
-    ) -> Result<()> {
-        let mls_keyexpr = MlsKeyExpr::new(key_expr);
-        let welcome_bytes = welcome
-            .tls_serialize_detached()
-            .map_err(|e| Error::TlsSerialization(e))?;
-        session
-            .put(mls_keyexpr.welcome()?, welcome_bytes)
             .encoding(Encoding::APPLICATION_OCTET_STREAM)
             .await?;
         Ok(())

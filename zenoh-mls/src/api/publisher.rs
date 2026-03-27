@@ -13,7 +13,7 @@ use zenoh::{
 };
 
 use crate::error::{Error, Result};
-use crate::{group::group::ZenohMlsGroup, group::identity::MlsIdentity};
+use crate::{mls::group::ZenohMlsGroup, mls::identity::MlsIdentity};
 
 /// An encrypted publisher for an MLS group.
 ///
@@ -77,7 +77,7 @@ impl<'a> MlsPublisher<'a> {
 
         let encrypted_payload_bytes = encrypted_payload
             .tls_serialize_detached()
-            .map_err(|e| Error::TlsSerialization(e))?;
+            .map_err(Error::TlsSerialization)?;
 
         self.inner
             .put(encrypted_payload_bytes)

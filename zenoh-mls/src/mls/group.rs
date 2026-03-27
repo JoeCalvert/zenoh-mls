@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use crate::error::{Error, Result};
-use crate::{DEFAULT_CIPHERSUITE, group::identity::MlsIdentity};
+use crate::{DEFAULT_CIPHERSUITE, mls::identity::MlsIdentity};
 use openmls::group::StagedCommit;
 use openmls::prelude::group_info::GroupInfo;
 use openmls::prelude::tls_codec::Deserialize;
@@ -117,8 +117,8 @@ impl ZenohMlsGroup {
         provider: &OpenMlsRustCrypto,
         message: &[u8],
     ) -> Result<ProcessedMessage> {
-        let mls_message = MlsMessageIn::tls_deserialize_exact(message)
-            .map_err(|e| Error::TlsDeserialization(e))?;
+        let mls_message =
+            MlsMessageIn::tls_deserialize_exact(message).map_err(Error::TlsDeserialization)?;
 
         let protocol_message = match mls_message.extract() {
             MlsMessageBodyIn::PrivateMessage(m) => ProtocolMessage::from(m),

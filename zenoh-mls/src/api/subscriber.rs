@@ -10,7 +10,7 @@ use openmls_rust_crypto::OpenMlsRustCrypto;
 use zenoh::{handlers::fifo, pubsub::Subscriber, sample::Sample};
 
 use crate::error::{Error, Result};
-use crate::group::group::ZenohMlsGroup;
+use crate::mls::group::ZenohMlsGroup;
 
 /// An encrypted subscriber for an MLS group.
 ///

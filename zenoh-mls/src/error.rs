@@ -88,7 +88,7 @@ pub enum Error {
 
     #[error("Zenoh undeclare failed")]
     ZenohUndeclare(#[source] zenoh::Error),
-    
+
     #[error("Invalid Zenoh key expression `{key_expr}`")]
     ZenohInvalidKeyExpression {
         key_expr: String,

@@ -13,8 +13,8 @@ use zenoh::sample::Sample;
 
 use crate::api::session::MlsSession;
 use crate::error::{Error, Result};
-use crate::group::group::ZenohMlsGroup;
-use crate::transport::mls_keyexpr::MlsKeyExpr;
+use crate::mls::group::ZenohMlsGroup;
+use crate::transport::keyexprs::MlsKeyExpr;
 
 /// Processes MLS commits to maintain group state synchronization.
 ///
@@ -45,7 +45,7 @@ impl CommitSync {
     /// - Task spawning fails
     pub async fn spawn(session: MlsSession, key_expr: &OwnedKeyExpr) -> Result<Self> {
         let group = session
-            .get_group(&key_expr)
+            .get_group(key_expr)
             .await
             .ok_or(Error::GroupNotFound(format!(
                 "Group {} not found.",
@@ -93,17 +93,17 @@ impl CommitSync {
         sample: Sample,
     ) -> Result<()> {
         let payload = sample.payload().to_bytes();
-        let mls_message = MlsMessageIn::tls_deserialize_exact(&payload)
-            .map_err(|e| Error::TlsDeserialization(e))?;
+        let mls_message =
+            MlsMessageIn::tls_deserialize_exact(&payload).map_err(Error::TlsDeserialization)?;
         let protocol_message = mls_message
             .try_into_protocol_message()
-            .map_err(|e| Error::ProtocolMessage(e))?;
+            .map_err(Error::ProtocolMessage)?;
 
         let own_leaf_index = group.own_leaf_index().await;
-        if let ProtocolMessage::PublicMessage(ref public_message) = protocol_message {
-            if public_message.sender() == &Sender::Member(own_leaf_index) {
-                return Ok(());
-            }
+        if let ProtocolMessage::PublicMessage(ref public_message) = protocol_message
+            && public_message.sender() == &Sender::Member(own_leaf_index)
+        {
+            return Ok(());
         }
 
         let processed_message = group.process_message(provider, &payload).await?;

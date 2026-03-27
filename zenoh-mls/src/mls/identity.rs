@@ -78,13 +78,13 @@ impl MlsIdentity {
             signature_key: self.signature_keys.public().into(),
         }
     }
-    
+
     pub fn signature_keys(&self) -> &SignatureKeyPair {
         &self.signature_keys
     }
-    
+
     pub fn key_package(&self) -> &KeyPackage {
-        &self.key_package.key_package()
+        self.key_package.key_package()
     }
 }
 

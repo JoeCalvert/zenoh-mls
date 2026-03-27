@@ -6,8 +6,8 @@ use openmls::{
 };
 use zenoh::key_expr::OwnedKeyExpr;
 
-use crate::transport::mls_keyexpr::MlsKeyExpr;
-use crate::{Error, MlsSession, Result, group::group::ZenohMlsGroup};
+use crate::transport::keyexprs::MlsKeyExpr;
+use crate::{Error, MlsSession, Result, mls::group::ZenohMlsGroup};
 use openmls::prelude::tls_codec::Serialize;
 
 enum WelcomeQueryResult {
@@ -48,14 +48,14 @@ pub(crate) async fn join_or_create_group(
         WelcomeQueryResult::Welcome(welcome) => join_group(session, key_expr, welcome).await,
         WelcomeQueryResult::NoGroup => {
             let mls_group =
-                ZenohMlsGroup::create_mls_group(&session.provider(), &session.identity())?;
-            let group = ZenohMlsGroup::new(key_expr.to_owned().into(), mls_group)?;
+                ZenohMlsGroup::create_mls_group(session.provider(), session.identity())?;
+            let group = ZenohMlsGroup::new(key_expr.to_owned(), mls_group)?;
 
             //self.publish_group_existence(key_expr).await?;
 
             session
                 .groups()
-                .insert(key_expr.to_owned().into(), group.clone())
+                .insert(key_expr.to_owned(), group.clone())
                 .await;
 
             Ok(group)
@@ -98,7 +98,7 @@ async fn query_for_welcome(
         .timeout(timeout_duration)
         .await?;
 
-    while let Ok(reply) = replies.recv_async().await {
+    if let Ok(reply) = replies.recv_async().await {
         match reply.result() {
             Ok(sample) => {
                 let payload = sample.payload().to_bytes();

@@ -6,6 +6,7 @@ use openmls::{
 };
 use zenoh::key_expr::OwnedKeyExpr;
 
+use crate::membership::membership_service::MembershipRequest;
 use crate::transport::keyexprs::MlsKeyExpr;
 use crate::{Error, MlsSession, Result, mls::group::ZenohMlsGroup};
 use openmls::prelude::tls_codec::Serialize;
@@ -63,11 +64,11 @@ pub(crate) async fn join_or_create_group(
     }
 }
 
-/// Query the group's join endpoint in order to get a Welcome.
+/// Query the group's membership endpoint in order to get a Welcome.
 ///
-/// Tries to get from `{key_expr}/mls/join`, sending a KeyPackage as the
-/// payload. If a membership service is listening for the key expression, it
-/// should return the corresponding Welcome.
+/// Sends a serialized [`MembershipRequest::Join`] to
+/// `{key_expr}/mls/membership`. If a coordinator is listening for the key
+/// expression, it should return the corresponding Welcome.
 ///
 /// # Arguments
 ///
@@ -90,11 +91,12 @@ async fn query_for_welcome(
         .key_package()
         .tls_serialize_detached()
         .map_err(Error::TlsSerialization)?;
+    let payload = MembershipRequest::Join(key_package_bytes).encode();
 
     let replies = session
         .inner()
-        .get(mls_keyexpr.join()?)
-        .payload(key_package_bytes)
+        .get(mls_keyexpr.membership()?)
+        .payload(payload)
         .timeout(timeout_duration)
         .await?;
 

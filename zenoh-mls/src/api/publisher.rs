@@ -9,9 +9,11 @@ use openmls::prelude::tls_codec::Serialize;
 use openmls_rust_crypto::OpenMlsRustCrypto;
 use zenoh::{
     bytes::{Encoding, ZBytes},
+    key_expr::OwnedKeyExpr,
     pubsub::Publisher,
 };
 
+use crate::api::session::MlsSession;
 use crate::error::{Error, Result};
 use crate::{mls::group::ZenohMlsGroup, mls::identity::MlsIdentity};
 
@@ -22,6 +24,8 @@ use crate::{mls::group::ZenohMlsGroup, mls::identity::MlsIdentity};
 /// current state and the publisher's identity.
 pub struct MlsPublisher<'a> {
     inner: Publisher<'a>,
+    session: MlsSession,
+    key_expr: OwnedKeyExpr,
     group: ZenohMlsGroup,
     provider: Arc<OpenMlsRustCrypto>,
     identity: Arc<MlsIdentity>,
@@ -38,12 +42,16 @@ impl<'a> MlsPublisher<'a> {
     /// * `identity` - The identity for signing messages
     pub fn new(
         inner: Publisher<'a>,
+        session: MlsSession,
+        key_expr: OwnedKeyExpr,
         group: ZenohMlsGroup,
         provider: Arc<OpenMlsRustCrypto>,
         identity: Arc<MlsIdentity>,
     ) -> Self {
         Self {
             inner,
+            session,
+            key_expr,
             group,
             provider,
             identity,
@@ -85,5 +93,13 @@ impl<'a> MlsPublisher<'a> {
             .await?;
 
         Ok(())
+    }
+
+    pub async fn undeclare(self) -> Result<()> {
+        self.inner
+            .undeclare()
+            .await
+            .map_err(Error::ZenohUndeclare)?;
+        self.session.release_local_group(&self.key_expr).await
     }
 }

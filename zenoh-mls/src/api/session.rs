@@ -8,6 +8,7 @@ use std::{collections::HashMap, sync::Arc};
 use crate::error::{Error, Result};
 use crate::membership::commit_sync::CommitSync;
 use crate::membership::join::join_or_create_group;
+use crate::membership::leave::request_leave;
 use crate::membership::membership_service::MembershipService;
 use crate::mls::registry::GroupRegistry;
 use crate::{
@@ -36,6 +37,7 @@ pub struct MlsSession {
     provider: Arc<OpenMlsRustCrypto>,
     identity: Arc<MlsIdentity>,
     groups: Arc<GroupRegistry>,
+    local_group_refs: Arc<RwLock<HashMap<OwnedKeyExpr, usize>>>,
     coordinators: Arc<RwLock<HashMap<OwnedKeyExpr, MembershipService>>>,
     workers: Arc<RwLock<HashMap<OwnedKeyExpr, CommitSync>>>,
 }
@@ -67,6 +69,7 @@ impl MlsSession {
             provider,
             identity,
             groups: Arc::new(crate::mls::registry::GroupRegistry::new()),
+            local_group_refs: Arc::new(RwLock::new(HashMap::new())),
             coordinators: Arc::new(RwLock::new(HashMap::new())),
             workers: Arc::new(RwLock::new(HashMap::new())),
         };
@@ -96,23 +99,14 @@ impl MlsSession {
     ) -> Result<MlsPublisher<'a>> {
         let group = join_or_create_group(self, key_expr).await?;
         self.groups.insert(key_expr.to_owned(), group.clone()).await;
-
-        // Spawn the membership service to handle joins
-        let coordinator = MembershipService::spawn(self.clone(), key_expr).await?;
-        self.coordinators
-            .write()
-            .await
-            .insert(key_expr.to_owned(), coordinator);
-
-        let worker = CommitSync::spawn(self.clone(), key_expr).await?;
-        self.workers
-            .write()
-            .await
-            .insert(key_expr.to_owned(), worker);
+        self.ensure_membership_tasks(key_expr, true).await?;
 
         let publisher = self.inner.declare_publisher(key_expr).await?;
+        self.retain_local_group(key_expr).await;
         Ok(MlsPublisher::new(
             publisher,
+            self.clone(),
+            key_expr.to_owned(),
             group,
             self.provider.clone(),
             self.identity.clone(),
@@ -137,15 +131,18 @@ impl MlsSession {
     /// - Zenoh subscriber declaration fails
     pub async fn declare_subscriber(&self, key_expr: &OwnedKeyExpr) -> Result<MlsSubscriber> {
         let group = join_or_create_group(self, key_expr).await?;
-
-        let worker = CommitSync::spawn(self.clone(), key_expr).await?;
-        self.workers
-            .write()
-            .await
-            .insert(key_expr.to_owned(), worker);
+        self.groups.insert(key_expr.to_owned(), group.clone()).await;
+        self.ensure_membership_tasks(key_expr, false).await?;
 
         let subscriber = self.inner.declare_subscriber(key_expr).await?;
-        Ok(MlsSubscriber::new(subscriber, group, self.provider.clone()))
+        self.retain_local_group(key_expr).await;
+        Ok(MlsSubscriber::new(
+            subscriber,
+            self.clone(),
+            key_expr.to_owned(),
+            group,
+            self.provider.clone(),
+        ))
     }
 
     /// Publishes an encrypted payload to the given key expression.
@@ -215,5 +212,68 @@ impl MlsSession {
 
     pub(crate) async fn get_group(&self, key_expr: &OwnedKeyExpr) -> Option<ZenohMlsGroup> {
         self.groups.get(key_expr).await
+    }
+
+    pub(crate) async fn release_local_group(&self, key_expr: &OwnedKeyExpr) -> Result<()> {
+        let should_leave = {
+            let mut refs = self.local_group_refs.write().await;
+            match refs.get_mut(key_expr) {
+                Some(count) if *count > 1 => {
+                    *count -= 1;
+                    false
+                }
+                Some(_) => {
+                    refs.remove(key_expr);
+                    true
+                }
+                None => false,
+            }
+        };
+
+        if !should_leave {
+            return Ok(());
+        }
+
+        request_leave(self, key_expr).await?;
+        self.groups.remove(key_expr).await;
+
+        if let Some(service) = self.coordinators.write().await.remove(key_expr) {
+            service.task_handle.abort();
+        }
+
+        if let Some(worker) = self.workers.write().await.remove(key_expr) {
+            worker.abort();
+        }
+
+        Ok(())
+    }
+
+    async fn ensure_membership_tasks(
+        &self,
+        key_expr: &OwnedKeyExpr,
+        needs_coordinator: bool,
+    ) -> Result<()> {
+        if needs_coordinator && !self.coordinators.read().await.contains_key(key_expr) {
+            let coordinator = MembershipService::spawn(self.clone(), key_expr).await?;
+            self.coordinators
+                .write()
+                .await
+                .insert(key_expr.to_owned(), coordinator);
+        }
+
+        if !self.workers.read().await.contains_key(key_expr) {
+            let worker = CommitSync::spawn(self.clone(), key_expr).await?;
+            self.workers
+                .write()
+                .await
+                .insert(key_expr.to_owned(), worker);
+        }
+
+        Ok(())
+    }
+
+    async fn retain_local_group(&self, key_expr: &OwnedKeyExpr) {
+        let mut refs = self.local_group_refs.write().await;
+        *refs.entry(key_expr.to_owned()).or_insert(0) += 1;
     }
 }

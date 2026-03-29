@@ -7,8 +7,9 @@ use std::sync::Arc;
 
 use openmls::prelude::ProcessedMessageContent;
 use openmls_rust_crypto::OpenMlsRustCrypto;
-use zenoh::{handlers::fifo, pubsub::Subscriber, sample::Sample};
+use zenoh::{handlers::fifo, key_expr::OwnedKeyExpr, pubsub::Subscriber, sample::Sample};
 
+use crate::api::session::MlsSession;
 use crate::error::{Error, Result};
 use crate::mls::group::ZenohMlsGroup;
 
@@ -19,6 +20,8 @@ use crate::mls::group::ZenohMlsGroup;
 /// state to recover the original plaintext.
 pub struct MlsSubscriber {
     inner: Subscriber<fifo::FifoChannelHandler<Sample>>,
+    session: MlsSession,
+    key_expr: OwnedKeyExpr,
     group: ZenohMlsGroup,
     provider: Arc<OpenMlsRustCrypto>,
 }
@@ -33,11 +36,15 @@ impl MlsSubscriber {
     /// * `provider` - The cryptographic backend
     pub fn new(
         inner: Subscriber<fifo::FifoChannelHandler<Sample>>,
+        session: MlsSession,
+        key_expr: OwnedKeyExpr,
         group: ZenohMlsGroup,
         provider: Arc<OpenMlsRustCrypto>,
     ) -> Self {
         Self {
             inner,
+            session,
+            key_expr,
             group,
             provider,
         }
@@ -68,7 +75,7 @@ impl MlsSubscriber {
             .inner
             .recv_async()
             .await
-            .map_err(|e| Error::ZenohRecvAsync(e.into()))?;
+            .map_err(Error::ZenohRecvAsync)?;
 
         println!(
             "Received encrypted message: {:?}",
@@ -84,5 +91,13 @@ impl MlsSubscriber {
         println!("Decrypted message content: {:?}", &content);
 
         Ok(content)
+    }
+
+    pub async fn undeclare(self) -> Result<()> {
+        self.inner
+            .undeclare()
+            .await
+            .map_err(Error::ZenohUndeclare)?;
+        self.session.release_local_group(&self.key_expr).await
     }
 }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crate::error::{Error, Result};
 use crate::{DEFAULT_CIPHERSUITE, mls::identity::MlsIdentity};
-use openmls::group::StagedCommit;
+use openmls::group::{QueuedProposal, StagedCommit};
 use openmls::prelude::group_info::GroupInfo;
 use openmls::prelude::tls_codec::Deserialize;
 use openmls::prelude::{
@@ -17,6 +17,7 @@ use openmls::prelude::{
 use openmls::{group::MlsGroup, prelude::SenderRatchetConfiguration};
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_rust_crypto::OpenMlsRustCrypto;
+use openmls_traits::OpenMlsProvider;
 use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
 use zenoh::key_expr::OwnedKeyExpr;
@@ -160,6 +161,49 @@ impl ZenohMlsGroup {
         let mut group = self.inner.write().await;
         let (commit, welcome, group_info) = group.add_members(provider, signer, key_package)?;
 
+        Ok((commit, welcome, group_info))
+    }
+
+    pub async fn remove_members(
+        &self,
+        provider: &OpenMlsRustCrypto,
+        signer: &SignatureKeyPair,
+        members: &[LeafNodeIndex],
+    ) -> Result<(MlsMessageOut, Option<MlsMessageOut>, Option<GroupInfo>)> {
+        let mut group = self.inner.write().await;
+        let (commit, welcome_option, group_info) =
+            group.remove_members(provider, signer, members)?;
+        Ok((commit, welcome_option, group_info))
+    }
+
+    pub(crate) async fn leave_group(
+        &self,
+        provider: &OpenMlsRustCrypto,
+        signer: &SignatureKeyPair,
+    ) -> Result<MlsMessageOut> {
+        let mut group = self.inner.write().await;
+        Ok(group.leave_group(provider, signer)?)
+    }
+
+    pub async fn store_pending_proposal(
+        &self,
+        provider: &OpenMlsRustCrypto,
+        proposal: QueuedProposal,
+    ) -> Result<()> {
+        let mut group = self.inner.write().await;
+        group
+            .store_pending_proposal(provider.storage(), proposal)
+            .map_err(|e| Error::Storage(Box::new(e)))?;
+        Ok(())
+    }
+
+    pub async fn commit_to_pending_proposals(
+        &self,
+        provider: &OpenMlsRustCrypto,
+        signer: &SignatureKeyPair,
+    ) -> Result<(MlsMessageOut, Option<MlsMessageOut>, Option<GroupInfo>)> {
+        let mut group = self.inner.write().await;
+        let (commit, welcome, group_info) = group.commit_to_pending_proposals(provider, signer)?;
         Ok((commit, welcome, group_info))
     }
 

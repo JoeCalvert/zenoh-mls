@@ -46,7 +46,9 @@ async fn main() {
         .expect("Failed to declare publisher");
 
     println!("\nPublishing on: {}", key_expr);
-    println!("Type messages to send (empty line to quit)\n");
+    println!("Type messages to send");
+    println!("Use /leave to leave the MLS group and exit");
+    println!("Use an empty line to exit without leaving explicitly\n");
 
     let stdin = io::stdin();
     let mut stdout = io::stdout();
@@ -64,6 +66,14 @@ async fn main() {
         let message = line.trim();
         if message.is_empty() {
             break;
+        }
+        if message == "/leave" {
+            publisher
+                .undeclare()
+                .await
+                .expect("Failed to leave MLS group");
+            println!("Left MLS group.");
+            return;
         }
 
         publisher

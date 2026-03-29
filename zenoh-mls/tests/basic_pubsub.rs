@@ -78,4 +78,19 @@ async fn test_basic_pubsub_with_joining_subscribers() {
         _ => panic!("Expected application message"),
     };
     assert_eq!(&plaintext2_sub2[..], b"message2");
+
+    subscriber1.undeclare().await.unwrap();
+
+    // Give the leave request time to be processed and the resulting commit to
+    // be synchronized before sending another application message.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    publisher.put(b"message3").await.unwrap();
+
+    let content3_sub2 = subscriber2.recv_async().await.unwrap();
+    let plaintext3_sub2 = match content3_sub2 {
+        openmls::prelude::ProcessedMessageContent::ApplicationMessage(msg) => msg.into_bytes(),
+        _ => panic!("Expected application message"),
+    };
+    assert_eq!(&plaintext3_sub2[..], b"message3");
 }

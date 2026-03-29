@@ -10,6 +10,7 @@
 
 use openmls::prelude::ProcessedMessageContent;
 use std::io::{self, BufRead, Write};
+use tokio::sync::mpsc;
 use zenoh::config::Config;
 use zenoh::key_expr::{KeyExpr, OwnedKeyExpr};
 use zenoh_mls::{MlsConfig, MlsSession};
@@ -47,25 +48,79 @@ async fn main() {
         .expect("Failed to declare subscriber");
 
     println!("\nSubscribed to: {}", key_expr);
-    println!("Waiting for messages... (Ctrl+C to exit)\n");
+    println!("Waiting for messages...");
+    println!("Type /leave to leave the MLS group and exit");
+    println!("Use Ctrl+C to exit without leaving explicitly\n");
+
+    let mut subscriber = Some(subscriber);
+    let mut command_rx = spawn_stdin_commands();
 
     loop {
-        match subscriber.recv_async().await {
-            Ok(content) => match content {
-                ProcessedMessageContent::ApplicationMessage(app_msg) => {
-                    let bytes = app_msg.into_bytes();
-                    let message = String::from_utf8_lossy(&bytes);
-                    println!("Received: {}", message);
+        let Some(subscriber_ref) = subscriber.as_ref() else {
+            break;
+        };
+
+        tokio::select! {
+            recv_result = subscriber_ref.recv_async() => {
+                match recv_result {
+                    Ok(content) => match content {
+                        ProcessedMessageContent::ApplicationMessage(app_msg) => {
+                            let bytes = app_msg.into_bytes();
+                            let message = String::from_utf8_lossy(&bytes);
+                            println!("Received: {}", message);
+                        }
+                        _ => {
+                            println!("Received unexpected message type: {:?}", content);
+                        }
+                    },
+                    Err(e) => {
+                        eprintln!("Error receiving message: {}", e);
+                    }
                 }
-                _ => {
-                    println!("Received unexpected message type: {:?}", content);
+            }
+            command = command_rx.recv() => {
+                match command.as_deref() {
+                    Some("/leave") => {
+                        if let Some(subscriber) = subscriber.take() {
+                            subscriber
+                                .undeclare()
+                                .await
+                                .expect("Failed to leave MLS group");
+                        }
+                        println!("Left MLS group.");
+                        break;
+                    }
+                    Some(command) if !command.is_empty() => {
+                        println!("Unknown command: {}", command);
+                    }
+                    Some(_) => {}
+                    None => break,
                 }
-            },
-            Err(e) => {
-                eprintln!("Error receiving message: {}", e);
             }
         }
     }
+}
+
+fn spawn_stdin_commands() -> mpsc::UnboundedReceiver<String> {
+    let (tx, rx) = mpsc::unbounded_channel();
+
+    std::thread::spawn(move || {
+        let stdin = io::stdin();
+        let mut handle = stdin.lock();
+
+        loop {
+            let mut input = String::new();
+            if handle.read_line(&mut input).is_err() {
+                break;
+            }
+
+            if tx.send(input.trim().to_string()).is_err() {
+                break;
+            }
+        }
+    });
+
+    rx
 }
 
 fn prompt_user(prompt: &str) -> String {

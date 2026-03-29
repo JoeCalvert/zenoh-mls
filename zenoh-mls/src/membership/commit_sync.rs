@@ -6,7 +6,6 @@
 
 use openmls::prelude::tls_codec::Deserialize;
 use openmls::prelude::{MlsMessageIn, ProcessedMessageContent, ProtocolMessage, Sender};
-use openmls_rust_crypto::OpenMlsRustCrypto;
 use tokio::task::JoinHandle;
 use zenoh::key_expr::OwnedKeyExpr;
 use zenoh::sample::Sample;
@@ -59,17 +58,23 @@ impl CommitSync {
             .allowed_origin(zenoh::sample::Locality::Remote)
             .await?;
 
+        let session = session.clone();
+        let group = group.clone();
+        let key_expr = key_expr.to_owned();
+
         let task_handle = tokio::spawn(async move {
             while let Ok(sample) = sub.recv_async().await {
-                if let Err(e) =
-                    Self::process_commit(session.provider(), &group, sample.clone()).await
-                {
+                if let Err(e) = Self::process_commit(&session, &key_expr, &group, sample).await {
                     eprintln!("Failed to process commit: {e}");
                 }
             }
         });
 
         Ok(Self { task_handle })
+    }
+
+    pub(crate) fn abort(self) {
+        self.task_handle.abort();
     }
 
     /// Processes a single commit message from a Zenoh sample.
@@ -88,7 +93,8 @@ impl CommitSync {
     /// - Processing fails
     /// - The message is not a staged commit (unexpected message type)
     async fn process_commit(
-        provider: &OpenMlsRustCrypto,
+        session: &MlsSession,
+        key_expr: &OwnedKeyExpr,
         group: &ZenohMlsGroup,
         sample: Sample,
     ) -> Result<()> {
@@ -106,11 +112,18 @@ impl CommitSync {
             return Ok(());
         }
 
-        let processed_message = group.process_message(provider, &payload).await?;
+        let processed_message = group.process_message(session.provider(), &payload).await?;
 
         match processed_message.into_content() {
             ProcessedMessageContent::StagedCommitMessage(commit) => {
-                group.merge_staged_commit(provider, *commit).await
+                let self_removed = commit.self_removed();
+                group
+                    .merge_staged_commit(session.provider(), *commit)
+                    .await?;
+                if self_removed {
+                    session.groups().remove(key_expr).await;
+                }
+                Ok(())
             }
             _ => Err(Error::UnexpectedMessageType(
                 "Expected StagedCommitMessage".to_string(),

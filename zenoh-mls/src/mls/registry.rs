@@ -25,4 +25,9 @@ impl GroupRegistry {
         let mut groups = self.groups.write().await;
         groups.insert(key_expr, group);
     }
+
+    pub(crate) async fn remove(&self, key_expr: &OwnedKeyExpr) -> Option<ZenohMlsGroup> {
+        let mut groups = self.groups.write().await;
+        groups.remove(key_expr)
+    }
 }

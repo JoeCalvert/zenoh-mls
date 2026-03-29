@@ -5,8 +5,9 @@
 use openmls::{
     framing::errors::ProtocolMessageError,
     group::{
-        AddMembersError, CreateMessageError, MergeCommitError, MergePendingCommitError,
-        NewGroupError, ProcessMessageError, WelcomeError,
+        AddMembersError, CommitToPendingProposalsError, CreateMessageError, LeaveGroupError,
+        MergeCommitError, MergePendingCommitError, NewGroupError, ProcessMessageError,
+        RemoveMembersError, WelcomeError,
     },
     prelude::{CryptoError, KeyPackageNewError, KeyPackageVerifyError, tls_codec},
 };
@@ -34,6 +35,15 @@ pub enum Error {
 
     #[error(transparent)]
     AddMembers(#[from] AddMembersError<MemoryStorageError>),
+
+    #[error(transparent)]
+    RemoveMembers(#[from] RemoveMembersError<MemoryStorageError>),
+
+    #[error(transparent)]
+    LeaveGroup(#[from] LeaveGroupError<MemoryStorageError>),
+
+    #[error(transparent)]
+    CommitToPendingProposals(#[from] CommitToPendingProposalsError<MemoryStorageError>),
 
     #[error(transparent)]
     MergePendingCommit(#[from] MergePendingCommitError<MemoryStorageError>),

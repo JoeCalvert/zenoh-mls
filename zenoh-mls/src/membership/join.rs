@@ -37,17 +37,22 @@ enum WelcomeQueryResult {
 /// - Welcome request fails
 /// - Group creation fails
 /// - Joining from welcome fails
+#[tracing::instrument(skip(session), fields(key_expression = %key_expr))]
 pub(crate) async fn join_or_create_group(
     session: &MlsSession,
     key_expr: &OwnedKeyExpr,
 ) -> Result<ZenohMlsGroup> {
+    tracing::debug!("checking if alerady joined group");
     if let Some(group) = session.groups().get(key_expr).await {
         return Ok(group);
     }
 
+    tracing::debug!("trying to join group");
     match query_for_welcome(session, key_expr, Duration::from_secs(1)).await? {
         WelcomeQueryResult::Welcome(welcome) => join_group(session, key_expr, welcome).await,
         WelcomeQueryResult::NoGroup => {
+            tracing::debug!("group does not exist, creating group...");
+
             let mls_group =
                 ZenohMlsGroup::create_mls_group(session.provider(), session.identity())?;
             let group = ZenohMlsGroup::new(key_expr.to_owned(), mls_group)?;
@@ -80,6 +85,7 @@ pub(crate) async fn join_or_create_group(
 /// `Ok(Some(welcome))` if a welcome was received,
 /// `Ok(None)` if timed out (no existing group),
 /// `Err(...)` if an error occurred.
+#[tracing::instrument(skip(session), fields(key_expression = %key_expr))]
 async fn query_for_welcome(
     session: &MlsSession,
     key_expr: &OwnedKeyExpr,
@@ -93,6 +99,7 @@ async fn query_for_welcome(
         .map_err(Error::TlsSerialization)?;
     let payload = MembershipRequest::Join(key_package_bytes).encode();
 
+    tracing::debug!("sending query with KeyPackage to mls/membership");
     let replies = session
         .inner()
         .get(mls_keyexpr.membership()?)

@@ -42,6 +42,7 @@ impl CommitSync {
     /// - The group is not found in the session
     /// - Subscriber declaration fails
     /// - Task spawning fails
+    #[tracing::instrument(skip(session), fields(key_expression = %key_expr))]
     pub async fn spawn(session: MlsSession, key_expr: &OwnedKeyExpr) -> Result<Self> {
         let group = session
             .get_group(key_expr)
@@ -65,7 +66,7 @@ impl CommitSync {
         let task_handle = tokio::spawn(async move {
             while let Ok(sample) = sub.recv_async().await {
                 if let Err(e) = Self::process_commit(&session, &key_expr, &group, sample).await {
-                    eprintln!("Failed to process commit: {e}");
+                    tracing::error!(key_expression = %key_expr, error = %e, "failed to process commit");
                 }
             }
         });
@@ -92,6 +93,7 @@ impl CommitSync {
     /// - Message conversion fails
     /// - Processing fails
     /// - The message is not a staged commit (unexpected message type)
+    #[tracing::instrument(skip(session, group, sample), fields(key_expression = %key_expr))]
     async fn process_commit(
         session: &MlsSession,
         key_expr: &OwnedKeyExpr,
@@ -109,6 +111,7 @@ impl CommitSync {
         if let ProtocolMessage::PublicMessage(ref public_message) = protocol_message
             && public_message.sender() == &Sender::Member(own_leaf_index)
         {
+            tracing::trace!("ignoring locally originated commit");
             return Ok(());
         }
 
@@ -121,7 +124,10 @@ impl CommitSync {
                     .merge_staged_commit(session.provider(), *commit)
                     .await?;
                 if self_removed {
+                    tracing::debug!("processed commit removed local member from group");
                     session.groups().remove(key_expr).await;
+                } else {
+                    tracing::debug!("processed remote staged commit");
                 }
                 Ok(())
             }

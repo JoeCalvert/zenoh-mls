@@ -9,9 +9,9 @@
 //! ```
 
 use openmls::prelude::ProcessedMessageContent;
-use tracing_subscriber::EnvFilter;
 use std::io::{self, BufRead, Write};
 use tokio::sync::mpsc;
+use tracing_subscriber::EnvFilter;
 use zenoh::config::Config;
 use zenoh::key_expr::{KeyExpr, OwnedKeyExpr};
 use zenoh_mls::{MlsConfig, MlsSession};

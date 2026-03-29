@@ -3,9 +3,9 @@
 //! This module provides the [`MlsPublisher`] type for sending encrypted
 //! messages to an MLS group.
 
-use std::sync::Arc;
 use openmls::prelude::tls_codec::Serialize;
 use openmls_rust_crypto::OpenMlsRustCrypto;
+use std::sync::Arc;
 use zenoh::{
     bytes::{Encoding, ZBytes},
     key_expr::OwnedKeyExpr,

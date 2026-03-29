@@ -13,6 +13,7 @@ use crate::transport::keyexprs::MlsKeyExpr;
 use crate::{Error, MlsSession};
 
 /// Requests that the coordinator remove the local member from the MLS group.
+#[tracing::instrument(skip(session), fields(key_expression = %key_expr))]
 pub(crate) async fn request_leave(session: &MlsSession, key_expr: &OwnedKeyExpr) -> Result<()> {
     let group = session
         .groups()
@@ -32,6 +33,7 @@ pub(crate) async fn request_leave(session: &MlsSession, key_expr: &OwnedKeyExpr)
         .map_err(Error::TlsSerialization)?;
     let payload = MembershipRequest::Leave(leave_bytes).encode();
 
+    tracing::debug!("sending query to leave group");
     let replies = session
         .inner()
         .get(MlsKeyExpr::new(key_expr).membership()?)
@@ -39,10 +41,7 @@ pub(crate) async fn request_leave(session: &MlsSession, key_expr: &OwnedKeyExpr)
         .await
         .map_err(Error::ZenohGet)?;
 
-    let reply = replies
-        .recv_async()
-        .await
-        .map_err(|e| Error::ZenohRecvAsync(e))?;
+    let reply = replies.recv_async().await.map_err(Error::ZenohRecvAsync)?;
 
     match reply.result() {
         Ok(_) => Ok(()),

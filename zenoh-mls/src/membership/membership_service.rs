@@ -98,7 +98,9 @@ impl MembershipService {
     /// Returns an error if:
     /// - The group is not found in the session
     /// - Queryable declaration fails
+    #[tracing::instrument(skip(session), fields(key_expression = %key_expr))]
     pub async fn spawn(session: MlsSession, key_expr: &OwnedKeyExpr) -> Result<Self> {
+        tracing::debug!("spawning membership service...");
         let group = session
             .get_group(key_expr)
             .await
@@ -107,6 +109,7 @@ impl MembershipService {
                 key_expr
             )))?;
 
+        tracing::debug!("declaring queryable for mls/membership");
         let queryable = session
             .inner()
             .declare_queryable(MlsKeyExpr::new(key_expr).membership()?)
@@ -121,7 +124,7 @@ impl MembershipService {
                 if let Err(err) =
                     Self::handle_membership_query(&session, &group, &key_expr, query).await
                 {
-                    eprintln!("membership request failed: {err}");
+                    tracing::error!(key_expression = %key_expr, error = %err, "membership request failed");
                 }
             }
         });
@@ -131,6 +134,7 @@ impl MembershipService {
 
     /// Decodes a membership request and dispatches it to the specialized
     /// join or leave handler.
+    #[tracing::instrument(skip(session, group), fields(key_expression = %key_expr))]
     async fn handle_membership_query(
         session: &MlsSession,
         group: &ZenohMlsGroup,
@@ -140,6 +144,7 @@ impl MembershipService {
         let payload = match query.payload() {
             Some(payload) => payload.to_bytes(),
             None => {
+                tracing::warn!("membership query missing payload");
                 let _ = query.reply_err("missing membership payload").await;
                 return Ok(());
             }
@@ -148,6 +153,7 @@ impl MembershipService {
         let request = match MembershipRequest::decode(&payload) {
             Ok(request) => request,
             Err(err) => {
+                tracing::warn!(error = %err, "failed to decode membership request");
                 let _ = query.reply_err(err.to_string()).await;
                 return Ok(());
             }
@@ -155,9 +161,11 @@ impl MembershipService {
 
         match request {
             MembershipRequest::Join(body) => {
+                tracing::debug!("received join query");
                 Self::handle_join_query(session, group, key_expr, query, &body).await
             }
             MembershipRequest::Leave(body) => {
+                tracing::debug!("received leave query");
                 Self::handle_leave_query(session, group, key_expr, query, &body).await
             }
         }
@@ -166,6 +174,7 @@ impl MembershipService {
     /// Handles a join request by validating the supplied key package,
     /// updating the local group, publishing the resulting commit, and replying
     /// with the welcome message.
+    #[tracing::instrument(skip(session, group, query, body), fields(key_expression = %key_expr))]
     async fn handle_join_query(
         session: &MlsSession,
         group: &ZenohMlsGroup,
@@ -178,6 +187,7 @@ impl MembershipService {
         let keypackage = match Self::deserialize_key_package(session.provider(), body) {
             Ok(kp) => kp,
             Err(err) => {
+                tracing::warn!(error = %err, "invalid key package in join request");
                 let _ = query.reply_err(err.to_string()).await;
                 return Ok(());
             }
@@ -189,17 +199,23 @@ impl MembershipService {
             {
                 Ok(result) => result,
                 Err(e) => {
+                    tracing::warn!(error = %e, "failed to add member to group");
                     let _ = query.reply_err(e.to_string()).await;
                     return Ok(());
                 }
             };
 
+        tracing::debug!("publishing join commit");
         Self::put_commit(session.inner(), key_expr, commit).await?;
 
         let welcome_bytes = welcome
             .tls_serialize_detached()
             .map_err(Error::TlsSerialization)?;
 
+        tracing::debug!(
+            welcome_len = welcome_bytes.len(),
+            "replying to join request with welcome"
+        );
         query
             .reply(mls_keyexpr.membership()?, welcome_bytes)
             .await?;
@@ -210,6 +226,7 @@ impl MembershipService {
     /// Handles a leave request by authenticating the sender's leave proposal,
     /// removing that member directly from the coordinator's group state,
     /// publishing the resulting remove commit, and replying with an ack.
+    #[tracing::instrument(skip(session, group, query, body), fields(key_expression = %key_expr))]
     async fn handle_leave_query(
         session: &MlsSession,
         group: &ZenohMlsGroup,
@@ -220,6 +237,7 @@ impl MembershipService {
         let processed_message = match group.process_message(session.provider(), body).await {
             Ok(msg) => msg,
             Err(err) => {
+                tracing::warn!(error = %err, "failed to process leave request");
                 let _ = query.reply_err(err.to_string()).await;
                 return Ok(());
             }
@@ -228,6 +246,7 @@ impl MembershipService {
         let proposal = match processed_message.into_content() {
             ProcessedMessageContent::ProposalMessage(proposal) => proposal,
             _ => {
+                tracing::warn!("leave request did not contain a proposal message");
                 let _ = query.reply_err("expected leave proposal message").await;
                 return Ok(());
             }
@@ -236,6 +255,7 @@ impl MembershipService {
         let removed = match proposal.sender() {
             Sender::Member(index) => *index,
             _ => {
+                tracing::warn!("leave proposal sender was not a group member");
                 let _ = query
                     .reply_err("expected leave proposal from a member")
                     .await;
@@ -253,21 +273,25 @@ impl MembershipService {
         {
             Ok(result) => result,
             Err(err) => {
+                tracing::warn!(error = %err, removed = %removed, "failed to remove member from group");
                 let _ = query.reply_err(err.to_string()).await;
                 return Ok(());
             }
         };
 
         if let Err(err) = group.merge_pending_commit(session.provider()).await {
+            tracing::warn!(error = %err, removed = %removed, "failed to merge pending remove commit");
             let _ = query.reply_err(err.to_string()).await;
             return Ok(());
         }
 
         if let Err(err) = Self::put_commit(session.inner(), key_expr, commit).await {
+            tracing::warn!(error = %err, removed = %removed, "failed to publish remove commit");
             let _ = query.reply_err(err.to_string()).await;
             return Ok(());
         }
 
+        tracing::debug!(removed = %removed, "replying to leave request with ack");
         query
             .reply(MlsKeyExpr::new(key_expr).membership()?, Vec::<u8>::new())
             .await?;
@@ -317,6 +341,7 @@ impl MembershipService {
     }
 
     /// Publishes a commit message to the group's commit endpoint.
+    #[tracing::instrument(skip(session, commit), fields(key_expression = %key_expr))]
     async fn put_commit(
         session: &Session,
         key_expr: &OwnedKeyExpr,
@@ -326,6 +351,7 @@ impl MembershipService {
         let commit_bytes = commit
             .tls_serialize_detached()
             .map_err(Error::TlsSerialization)?;
+        tracing::debug!(commit_len = commit_bytes.len(), "publishing commit");
         session
             .put(mls_keyexpr.commits()?, commit_bytes)
             .encoding(Encoding::APPLICATION_OCTET_STREAM)

@@ -18,7 +18,6 @@ use crate::{
 use openmls::prelude::tls_codec::Serialize;
 use openmls_rust_crypto::OpenMlsRustCrypto;
 use tokio::sync::RwLock;
-use zenoh::key_expr;
 use zenoh::{
     Session,
     bytes::{Encoding, ZBytes},
@@ -208,29 +207,53 @@ impl MlsSession {
         Ok(())
     }
 
-    /// Returns a reference to the inner Zenoh session.
-    pub(crate) fn inner(&self) -> &Session {
-        &self.inner
+    /// Removes a group member identified by their MLS credential bytes.
+    ///
+    /// This resolves the provided identity to a leaf index in the local group
+    /// view and asks the coordinator-side membership service to create and
+    /// publish a remove commit.
+    ///
+    /// # Arguments
+    ///
+    /// * `key_expr` - The key expression identifying the group
+    /// * `identity` - Serialized credential identity bytes of the member to remove
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if:
+    /// - The group is not found
+    /// - No member with the given identity exists in the group
+    /// - The remove commit cannot be created, merged, or published
+    #[tracing::instrument(skip(self, identity))]
+    pub async fn remove_member(&self, key_expr: &OwnedKeyExpr, identity: &[u8]) -> Result<()> {
+        tracing::debug!(key_expression = %key_expr, "removing group member");
+
+        let group = self
+            .groups
+            .get(key_expr)
+            .await
+            .ok_or(Error::GroupNotFound(format!(
+                "Group {} not found.",
+                key_expr
+            )))?;
+
+        let leaf_index =
+            group
+                .member_leaf_index_by_identity(identity)
+                .await
+                .ok_or(Error::GroupNotFound(format!(
+                    "Member {:?} not found in group {}",
+                    identity, key_expr
+                )))?;
+
+        MembershipService::remove_member(self, key_expr, &[leaf_index]).await
     }
 
-    /// Returns a reference to the cryptographic provider.
-    pub(crate) fn provider(&self) -> &OpenMlsRustCrypto {
-        &self.provider
-    }
-
-    /// Returns a reference to this session's identity.
-    pub(crate) fn identity(&self) -> &MlsIdentity {
-        &self.identity
-    }
-
-    pub(crate) fn groups(&self) -> &Arc<GroupRegistry> {
-        &self.groups
-    }
-
-    pub(crate) async fn get_group(&self, key_expr: &OwnedKeyExpr) -> Option<ZenohMlsGroup> {
-        self.groups.get(key_expr).await
-    }
-
+    /// Releases one local reference to a joined group.
+    ///
+    /// When the final local reference is dropped, this requests a leave from
+    /// the group, removes the cached group state, and aborts background
+    /// membership tasks associated with the key expression.
     pub(crate) async fn release_local_group(&self, key_expr: &OwnedKeyExpr) -> Result<()> {
         let should_leave = {
             let mut refs = self.local_group_refs.write().await;
@@ -265,6 +288,10 @@ impl MlsSession {
         Ok(())
     }
 
+    /// Ensures the background membership tasks required for a group are running.
+    ///
+    /// Publishers require both a coordinator-side membership service and a
+    /// commit synchronizer, while subscribers only require the synchronizer.
     async fn ensure_membership_tasks(
         &self,
         key_expr: &OwnedKeyExpr,
@@ -289,8 +316,34 @@ impl MlsSession {
         Ok(())
     }
 
+    /// Increments the local reference count for a joined group.
     async fn retain_local_group(&self, key_expr: &OwnedKeyExpr) {
         let mut refs = self.local_group_refs.write().await;
         *refs.entry(key_expr.to_owned()).or_insert(0) += 1;
+    }
+
+    /// Returns a reference to the inner Zenoh session.
+    pub(crate) fn inner(&self) -> &Session {
+        &self.inner
+    }
+
+    /// Returns a reference to the cryptographic provider.
+    pub(crate) fn provider(&self) -> &OpenMlsRustCrypto {
+        &self.provider
+    }
+
+    /// Returns a reference to this session's identity.
+    pub(crate) fn identity(&self) -> &MlsIdentity {
+        &self.identity
+    }
+
+    /// Returns the registry holding this session's local MLS groups.
+    pub(crate) fn groups(&self) -> &Arc<GroupRegistry> {
+        &self.groups
+    }
+
+    /// Looks up a local MLS group by key expression.
+    pub(crate) async fn get_group(&self, key_expr: &OwnedKeyExpr) -> Option<ZenohMlsGroup> {
+        self.groups.get(key_expr).await
     }
 }

@@ -57,8 +57,6 @@ pub(crate) async fn join_or_create_group(
                 ZenohMlsGroup::create_mls_group(session.provider(), session.identity())?;
             let group = ZenohMlsGroup::new(key_expr.to_owned(), mls_group)?;
 
-            //self.publish_group_existence(key_expr).await?;
-
             session
                 .groups()
                 .insert(key_expr.to_owned(), group.clone())

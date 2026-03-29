@@ -9,8 +9,8 @@ use crate::error::{Error, Result};
 use crate::mls::identity::MlsIdentity;
 use openmls::prelude::tls_codec::Serialize;
 use openmls::prelude::{
-    DeserializeBytes, KeyPackage, KeyPackageIn, MlsMessageOut, ProcessedMessageContent,
-    ProtocolVersion, Sender,
+    DeserializeBytes, KeyPackage, KeyPackageIn, LeafNodeIndex, MlsMessageOut,
+    ProcessedMessageContent, ProtocolVersion, Sender,
 };
 use openmls_rust_crypto::OpenMlsRustCrypto;
 use openmls_traits::OpenMlsProvider;
@@ -324,20 +324,32 @@ impl MembershipService {
         Ok((commit, welcome))
     }
 
-    /// Deserializes and validates a key package from membership request bytes.
-    ///
-    /// # Arguments
-    ///
-    /// * `provider` - The cryptographic backend for validation
-    /// * `payload` - The Zenoh payload containing serialized key package bytes
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if deserialization or validation fails.
-    fn deserialize_key_package(provider: &OpenMlsRustCrypto, payload: &[u8]) -> Result<KeyPackage> {
-        let keypackage_in = KeyPackageIn::tls_deserialize_exact_bytes(payload)
-            .map_err(Error::TlsDeserialization)?;
-        Ok(keypackage_in.validate(provider.crypto(), ProtocolVersion::Mls10)?)
+    #[tracing::instrument(skip(session, members), fields(key_expression = %key_expr))]
+    pub(crate) async fn remove_member(
+        session: &MlsSession,
+        key_expr: &OwnedKeyExpr,
+        members: &[LeafNodeIndex],
+    ) -> Result<()> {
+        let group = session
+            .groups()
+            .get(key_expr)
+            .await
+            .ok_or(Error::GroupNotFound(format!(
+                "Group {} not found.",
+                key_expr
+            )))?;
+
+        let (commit, _welcome, _group_info) = group
+            .remove_members(
+                session.provider(),
+                session.identity().signature_keys(),
+                members,
+            )
+            .await?;
+
+        group.merge_pending_commit(session.provider()).await?;
+        Self::put_commit(session.inner(), key_expr, commit).await?;
+        Ok(())
     }
 
     /// Publishes a commit message to the group's commit endpoint.
@@ -357,5 +369,21 @@ impl MembershipService {
             .encoding(Encoding::APPLICATION_OCTET_STREAM)
             .await?;
         Ok(())
+    }
+
+    /// Deserializes and validates a key package from membership request bytes.
+    ///
+    /// # Arguments
+    ///
+    /// * `provider` - The cryptographic backend for validation
+    /// * `payload` - The Zenoh payload containing serialized key package bytes
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if deserialization or validation fails.
+    fn deserialize_key_package(provider: &OpenMlsRustCrypto, payload: &[u8]) -> Result<KeyPackage> {
+        let keypackage_in = KeyPackageIn::tls_deserialize_exact_bytes(payload)
+            .map_err(Error::TlsDeserialization)?;
+        Ok(keypackage_in.validate(provider.crypto(), ProtocolVersion::Mls10)?)
     }
 }

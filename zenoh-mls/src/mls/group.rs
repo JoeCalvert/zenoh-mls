@@ -18,7 +18,7 @@ use openmls::{group::MlsGroup, prelude::SenderRatchetConfiguration};
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_rust_crypto::OpenMlsRustCrypto;
 use openmls_traits::OpenMlsProvider;
-use sha2::{Digest, Sha256};
+use sha2::Digest;
 use tokio::sync::RwLock;
 use zenoh::key_expr::OwnedKeyExpr;
 use zenoh::key_expr::keyexpr;
@@ -235,6 +235,15 @@ impl ZenohMlsGroup {
         Ok(group.merge_staged_commit(provider, commit)?)
     }
 
+    // Returns the LeafIndex of a group member given its identity.
+    pub async fn member_leaf_index_by_identity(&self, identity: &[u8]) -> Option<LeafNodeIndex> {
+        let group = self.inner.read().await;
+        group
+            .members()
+            .find(|member| member.credential.serialized_content() == identity)
+            .map(|member| member.index)
+    }
+
     /// Returns the Zenoh key expression associated with this group.
     pub fn key_expr(&self) -> &keyexpr {
         &self.key_expr
@@ -245,44 +254,12 @@ impl ZenohMlsGroup {
         let group = self.inner.read().await;
         group.own_leaf_index()
     }
-
-    /// Returns the unique group ID.
-    pub fn group_id(&self) -> String {
-        compute_group_id(self.key_expr.as_str())
-    }
-}
-
-/// Computes a unique group identifier from a key expression.
-/// # Arguments
-///
-/// * `key_expr` - The Zenoh key expression to hash
-///
-/// # Returns
-///
-/// A hex-encoded string of the first 16 bytes of the SHA-256 hash.
-pub fn compute_group_id(key_expr: impl AsRef<str>) -> String {
-    hex::encode(&Sha256::digest(key_expr.as_ref().as_bytes())[..16])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use assert_matches::assert_matches;
-
-    #[test]
-    fn test_compute_group_id_consistent() {
-        assert_eq!(compute_group_id("test/key"), compute_group_id("test/key"));
-    }
-
-    #[test]
-    fn test_compute_group_id_different_inputs() {
-        assert_ne!(compute_group_id("test/key1"), compute_group_id("test/key2"));
-    }
-
-    #[test]
-    fn test_compute_group_id_length() {
-        assert_eq!(compute_group_id("test/key").len(), 32);
-    }
 
     #[test]
     fn test_create_mls_group() {

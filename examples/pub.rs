@@ -55,6 +55,7 @@ async fn main() {
 
     println!("\nPublishing on: {}", key_expr);
     println!("Type messages to send");
+    println!("Use /remove <name> to remove a member from the MLS group");
     println!("Use /leave to leave the MLS group and exit");
     println!("Use an empty line to exit without leaving explicitly\n");
 
@@ -82,6 +83,23 @@ async fn main() {
                 .expect("Failed to leave MLS group");
             println!("Left MLS group.");
             return;
+        }
+        if message == "/remove" {
+            println!("Usage: /remove <name>");
+            continue;
+        }
+        if let Some(name) = message.strip_prefix("/remove ") {
+            let name = name.trim();
+            if name.is_empty() {
+                println!("Usage: /remove <name>");
+                continue;
+            }
+
+            match session.remove_member(&key_expr, name.as_bytes()).await {
+                Ok(()) => println!("Removed: {}", name),
+                Err(err) => eprintln!("Failed to remove {}: {}", name, err),
+            }
+            continue;
         }
 
         publisher

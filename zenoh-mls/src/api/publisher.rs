@@ -4,7 +4,6 @@
 //! messages to an MLS group.
 
 use std::sync::Arc;
-
 use openmls::prelude::tls_codec::Serialize;
 use openmls_rust_crypto::OpenMlsRustCrypto;
 use zenoh::{
@@ -73,19 +72,33 @@ impl<'a> MlsPublisher<'a> {
     /// - Message encryption fails
     /// - Serialization fails
     /// - Publishing fails
+    #[tracing::instrument(skip(self, payload))]
     pub async fn put(&self, payload: impl Into<ZBytes>) -> Result<()> {
+        let payload = payload.into();
+        let plaintext = payload.to_bytes();
+        tracing::debug!(
+            key_expression = %self.key_expr,
+            payload_len = plaintext.len(),
+            "encrypting payload"
+        );
         let encrypted_payload = self
             .group
             .create_message(
                 &self.provider,
                 self.identity.signature_keys(),
-                payload.into().to_bytes().as_ref(),
+                plaintext.as_ref(),
             )
             .await?;
 
         let encrypted_payload_bytes = encrypted_payload
             .tls_serialize_detached()
             .map_err(Error::TlsSerialization)?;
+
+        tracing::debug!(
+            key_expression = %self.key_expr,
+            ciphertext_len = encrypted_payload_bytes.len(),
+            "publishing encrypted payload"
+        );
 
         self.inner
             .put(encrypted_payload_bytes)
@@ -95,7 +108,9 @@ impl<'a> MlsPublisher<'a> {
         Ok(())
     }
 
+    #[tracing::instrument(skip(self))]
     pub async fn undeclare(self) -> Result<()> {
+        tracing::debug!(key_expression = %self.key_expr, "undeclaring publisher");
         self.inner
             .undeclare()
             .await

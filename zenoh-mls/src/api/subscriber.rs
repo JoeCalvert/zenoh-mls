@@ -70,30 +70,41 @@ impl MlsSubscriber {
     /// - Receiving from Zenoh fails
     /// - MLS message processing fails
     /// - Decryption fails
+    #[tracing::instrument(skip(self))]
     pub async fn recv_async(&self) -> Result<ProcessedMessageContent> {
+        tracing::debug!(key_expression = %self.key_expr, "waiting for encrypted payload");
+
         let sample = self
             .inner
             .recv_async()
             .await
             .map_err(Error::ZenohRecvAsync)?;
 
-        println!(
-            "Received encrypted message: {:?}",
-            sample.payload().to_bytes()
-        ); // TODO: use proper logging
+        let ciphertext = sample.payload().to_bytes();
+        tracing::debug!(
+            key_expression = %self.key_expr,
+            ciphertext_len = ciphertext.len(),
+            "received encrypted payload"
+        );
 
         let processed_message = self
             .group
-            .process_message(&self.provider, &sample.payload().to_bytes())
+            .process_message(&self.provider, &ciphertext)
             .await?;
 
         let content = processed_message.into_content();
-        println!("Decrypted message content: {:?}", &content);
+        tracing::debug!(
+            key_expression = %self.key_expr,
+            message_kind = ?content,
+            "decrypted incoming message"
+        );
 
         Ok(content)
     }
 
+    #[tracing::instrument(skip(self))]
     pub async fn undeclare(self) -> Result<()> {
+        tracing::debug!(key_expression = %self.key_expr, "undeclaring subscriber");
         self.inner
             .undeclare()
             .await

@@ -9,12 +9,20 @@
 //! ```
 
 use std::io::{self, BufRead, Write};
+use tracing_subscriber::EnvFilter;
 use zenoh::config::Config;
 use zenoh::key_expr::{KeyExpr, OwnedKeyExpr};
 use zenoh_mls::{MlsConfig, MlsSession};
 
+fn init_tracing() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::from_default_env())
+        .try_init();
+}
+
 #[tokio::main]
 async fn main() {
+    init_tracing();
     println!("Zenoh-MLS Pub Example");
     println!("=====================\n");
 

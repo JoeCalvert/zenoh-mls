@@ -9,14 +9,22 @@
 //! ```
 
 use openmls::prelude::ProcessedMessageContent;
+use tracing_subscriber::EnvFilter;
 use std::io::{self, BufRead, Write};
 use tokio::sync::mpsc;
 use zenoh::config::Config;
 use zenoh::key_expr::{KeyExpr, OwnedKeyExpr};
 use zenoh_mls::{MlsConfig, MlsSession};
 
+fn init_tracing() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::from_default_env())
+        .try_init();
+}
+
 #[tokio::main]
 async fn main() {
+    init_tracing();
     println!("Zenoh-MLS Sub Example");
     println!("=====================\n");
 

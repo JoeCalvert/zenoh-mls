@@ -13,10 +13,12 @@ openmls_traits = "0.5.0"
 sha2 = "0.10.9"
 thiserror = "2.0.18"
 tokio = "1.50.0"
+tracing = "0.1.44"
 zenoh = "1.8.0"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full"] }
+tracing-subscriber = { version = "0.3.23", features = ["fmt", "env-filter"] }
 
 [[example]]
 name = "pub"

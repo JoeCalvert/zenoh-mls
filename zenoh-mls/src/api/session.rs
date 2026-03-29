@@ -18,6 +18,7 @@ use crate::{
 use openmls::prelude::tls_codec::Serialize;
 use openmls_rust_crypto::OpenMlsRustCrypto;
 use tokio::sync::RwLock;
+use zenoh::key_expr;
 use zenoh::{
     Session,
     bytes::{Encoding, ZBytes},
@@ -59,7 +60,9 @@ impl MlsSession {
     /// Returns an error if:
     /// - Zenoh session fails to open
     /// - Identity creation fails
+    #[tracing::instrument(skip(config))]
     pub async fn open(config: MlsConfig) -> Result<Self> {
+        tracing::debug!("opening session");
         let session = zenoh::open(config.zenoh_config).await?;
         let provider = Arc::new(OpenMlsRustCrypto::default());
         let identity = Arc::new(MlsIdentity::new(provider.as_ref(), &config.mls_identity)?);
@@ -93,14 +96,17 @@ impl MlsSession {
     /// - Group join/creation fails
     /// - Membership service or commit synchronizer spawning fails
     /// - Zenoh publisher declaration fails
+    #[tracing::instrument(skip(self))]
     pub async fn declare_publisher<'a>(
         &'a self,
         key_expr: &'a OwnedKeyExpr,
     ) -> Result<MlsPublisher<'a>> {
+        tracing::debug!(key_expression=%key_expr, "joining group");
         let group = join_or_create_group(self, key_expr).await?;
         self.groups.insert(key_expr.to_owned(), group.clone()).await;
         self.ensure_membership_tasks(key_expr, true).await?;
 
+        tracing::debug!(key_expression=%key_expr, "declaring publisher");
         let publisher = self.inner.declare_publisher(key_expr).await?;
         self.retain_local_group(key_expr).await;
         Ok(MlsPublisher::new(
@@ -129,11 +135,14 @@ impl MlsSession {
     /// - Group join/creation fails
     /// - Commit synchronizer spawning fails
     /// - Zenoh subscriber declaration fails
+    #[tracing::instrument(skip(self))]
     pub async fn declare_subscriber(&self, key_expr: &OwnedKeyExpr) -> Result<MlsSubscriber> {
+        tracing::debug!(key_expression=%key_expr, "joining group");
         let group = join_or_create_group(self, key_expr).await?;
         self.groups.insert(key_expr.to_owned(), group.clone()).await;
         self.ensure_membership_tasks(key_expr, false).await?;
 
+        tracing::debug!(key_expression=%key_expr, "declaring subscriber");
         let subscriber = self.inner.declare_subscriber(key_expr).await?;
         self.retain_local_group(key_expr).await;
         Ok(MlsSubscriber::new(
@@ -161,7 +170,9 @@ impl MlsSession {
     /// - The group is not found
     /// - Encryption fails
     /// - Publishing fails
+    #[tracing::instrument(skip(self, payload))]
     pub async fn put(&self, key_expr: &OwnedKeyExpr, payload: impl Into<ZBytes>) -> Result<()> {
+        tracing::debug!(key_expression=%key_expr, "getting group");
         let group = self
             .groups
             .get(key_expr)
@@ -171,6 +182,7 @@ impl MlsSession {
                 key_expr
             )))?;
 
+        tracing::debug!(key_expression=%key_expr, "creating MLS message");
         let encrypted_payload = group
             .create_message(
                 &self.provider,
@@ -183,6 +195,11 @@ impl MlsSession {
             .tls_serialize_detached()
             .map_err(Error::TlsSerialization)?;
 
+        tracing::debug!(
+            key_expression = %key_expr,
+            ciphertext_len = encrypted_payload_bytes.len(),
+            "putting encrypted payload"
+        );
         self.inner
             .put(key_expr, encrypted_payload_bytes)
             .encoding(Encoding::APPLICATION_OCTET_STREAM)

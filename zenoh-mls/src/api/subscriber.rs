@@ -102,6 +102,7 @@ impl MlsSubscriber {
         Ok(content)
     }
 
+    /// Undeclares subscriber and leaves the MLS group.
     #[tracing::instrument(skip(self))]
     pub async fn undeclare(self) -> Result<()> {
         tracing::debug!(key_expression = %self.key_expr, "undeclaring subscriber");

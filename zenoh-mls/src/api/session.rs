@@ -10,6 +10,7 @@ use crate::membership::commit_sync::CommitSync;
 use crate::membership::join::join_or_create_group;
 use crate::membership::leave::request_leave;
 use crate::membership::membership_service::MembershipService;
+use crate::membership::update::commit_self_update;
 use crate::mls::registry::GroupRegistry;
 use crate::{
     api::publisher::MlsPublisher, api::subscriber::MlsSubscriber, config::MlsConfig,
@@ -249,6 +250,14 @@ impl MlsSession {
         MembershipService::remove_member(self, key_expr, &[leaf_index]).await
     }
 
+    #[tracing::instrument(skip(self))]
+    pub async fn update_own_key_package(&self, key_expr: &OwnedKeyExpr) -> Result<()> {
+        tracing::debug!(key_expression = %key_expr, "updating own group member");
+
+        commit_self_update(self, key_expr).await?;
+        Ok(())
+    }
+
     /// Releases one local reference to a joined group.
     ///
     /// When the final local reference is dropped, this requests a leave from
@@ -289,9 +298,6 @@ impl MlsSession {
     }
 
     /// Ensures the background membership tasks required for a group are running.
-    ///
-    /// Publishers require both a coordinator-side membership service and a
-    /// commit synchronizer, while subscribers only require the synchronizer.
     async fn ensure_membership_tasks(
         &self,
         key_expr: &OwnedKeyExpr,

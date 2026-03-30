@@ -6,6 +6,7 @@
 //! the coordinator, and propagated to the rest of the group through commits.
 
 use crate::error::{Error, Result};
+use crate::membership::put_commit;
 use crate::mls::identity::MlsIdentity;
 use openmls::prelude::tls_codec::Serialize;
 use openmls::prelude::{
@@ -15,8 +16,6 @@ use openmls::prelude::{
 use openmls_rust_crypto::OpenMlsRustCrypto;
 use openmls_traits::OpenMlsProvider;
 use tokio::task::JoinHandle;
-use zenoh::Session;
-use zenoh::bytes::Encoding;
 use zenoh::key_expr::OwnedKeyExpr;
 use zenoh::query::Query;
 
@@ -206,7 +205,7 @@ impl MembershipService {
             };
 
         tracing::debug!("publishing join commit");
-        Self::put_commit(session.inner(), key_expr, commit).await?;
+        put_commit(session.inner(), key_expr, commit).await?;
 
         let welcome_bytes = welcome
             .tls_serialize_detached()
@@ -285,7 +284,7 @@ impl MembershipService {
             return Ok(());
         }
 
-        if let Err(err) = Self::put_commit(session.inner(), key_expr, commit).await {
+        if let Err(err) = put_commit(session.inner(), key_expr, commit).await {
             tracing::warn!(error = %err, removed = %removed, "failed to publish remove commit");
             let _ = query.reply_err(err.to_string()).await;
             return Ok(());
@@ -348,26 +347,7 @@ impl MembershipService {
             .await?;
 
         group.merge_pending_commit(session.provider()).await?;
-        Self::put_commit(session.inner(), key_expr, commit).await?;
-        Ok(())
-    }
-
-    /// Publishes a commit message to the group's commit endpoint.
-    #[tracing::instrument(skip(session, commit), fields(key_expression = %key_expr))]
-    async fn put_commit(
-        session: &Session,
-        key_expr: &OwnedKeyExpr,
-        commit: MlsMessageOut,
-    ) -> Result<()> {
-        let mls_keyexpr = MlsKeyExpr::new(key_expr);
-        let commit_bytes = commit
-            .tls_serialize_detached()
-            .map_err(Error::TlsSerialization)?;
-        tracing::debug!(commit_len = commit_bytes.len(), "publishing commit");
-        session
-            .put(mls_keyexpr.commits()?, commit_bytes)
-            .encoding(Encoding::APPLICATION_OCTET_STREAM)
-            .await?;
+        put_commit(session.inner(), key_expr, commit).await?;
         Ok(())
     }
 

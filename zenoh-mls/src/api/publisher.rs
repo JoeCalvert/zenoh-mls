@@ -108,6 +108,7 @@ impl<'a> MlsPublisher<'a> {
         Ok(())
     }
 
+    /// Undeclares publisher and leaves the MLS group.
     #[tracing::instrument(skip(self))]
     pub async fn undeclare(self) -> Result<()> {
         tracing::debug!(key_expression = %self.key_expr, "undeclaring publisher");

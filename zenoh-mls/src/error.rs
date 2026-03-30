@@ -7,7 +7,7 @@ use openmls::{
     group::{
         AddMembersError, CommitToPendingProposalsError, CreateMessageError, LeaveGroupError,
         MergeCommitError, MergePendingCommitError, NewGroupError, ProcessMessageError,
-        RemoveMembersError, WelcomeError,
+        RemoveMembersError, SelfUpdateError, WelcomeError,
     },
     prelude::{CryptoError, KeyPackageNewError, KeyPackageVerifyError, tls_codec},
 };
@@ -41,6 +41,9 @@ pub enum Error {
 
     #[error(transparent)]
     LeaveGroup(#[from] LeaveGroupError<MemoryStorageError>),
+
+    #[error(transparent)]
+    SelfUpdate(#[from] SelfUpdateError<MemoryStorageError>),
 
     #[error(transparent)]
     CommitToPendingProposals(#[from] CommitToPendingProposalsError<MemoryStorageError>),

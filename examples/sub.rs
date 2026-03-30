@@ -8,19 +8,11 @@
 //! cargo run --example sub
 //! ```
 
-use openmls::prelude::ProcessedMessageContent;
-use std::io::{self, BufRead, Write};
-use tokio::sync::mpsc;
-use tracing_subscriber::EnvFilter;
-use zenoh::config::Config;
-use zenoh::key_expr::{KeyExpr, OwnedKeyExpr};
-use zenoh_mls::{MlsConfig, MlsSession};
+mod util;
 
-fn init_tracing() {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::from_default_env())
-        .try_init();
-}
+use openmls::prelude::ProcessedMessageContent;
+use util::{init_tracing, open_session, prompt_key_expr, spawn_stdin_commands};
+use zenoh::key_expr::OwnedKeyExpr;
 
 #[tokio::main]
 async fn main() {
@@ -28,26 +20,8 @@ async fn main() {
     println!("Zenoh-MLS Sub Example");
     println!("=====================\n");
 
-    // Prompt for key expression
-    let key_expr_str = prompt_user("Enter key expression to subscribe to: ");
-    let key_expr: OwnedKeyExpr = KeyExpr::new(&key_expr_str)
-        .expect("Invalid key expression")
-        .into_owned()
-        .into();
-
-    // Prompt for identity
-    let identity = prompt_user("Enter your identity (e.g., 'bob'): ");
-
-    // Create MLS session
-    let mls_config = MlsConfig {
-        zenoh_config: Config::default(),
-        mls_identity: identity.into_bytes(),
-        group_manager: false,
-    };
-
-    let session = MlsSession::open(mls_config)
-        .await
-        .expect("Failed to open MLS session");
+    let key_expr: OwnedKeyExpr = prompt_key_expr("Enter key expression to subscribe to: ");
+    let session = open_session("Enter your identity (e.g., 'bob'): ", false).await;
 
     // Declare subscriber
     let subscriber = session
@@ -57,6 +31,7 @@ async fn main() {
 
     println!("\nSubscribed to: {}", key_expr);
     println!("Waiting for messages...");
+    println!("Type /update to rotate your MLS key package");
     println!("Type /leave to leave the MLS group and exit");
     println!("Use Ctrl+C to exit without leaving explicitly\n");
 
@@ -98,6 +73,12 @@ async fn main() {
                         println!("Left MLS group.");
                         break;
                     }
+                    Some("/update") => {
+                        match session.update_own_key_package(&key_expr).await {
+                            Ok(()) => println!("Updated own key package."),
+                            Err(err) => eprintln!("Failed to update own key package: {}", err),
+                        }
+                    }
                     Some(command) if !command.is_empty() => {
                         println!("Unknown command: {}", command);
                     }
@@ -107,37 +88,4 @@ async fn main() {
             }
         }
     }
-}
-
-fn spawn_stdin_commands() -> mpsc::UnboundedReceiver<String> {
-    let (tx, rx) = mpsc::unbounded_channel();
-
-    std::thread::spawn(move || {
-        let stdin = io::stdin();
-        let mut handle = stdin.lock();
-
-        loop {
-            let mut input = String::new();
-            if handle.read_line(&mut input).is_err() {
-                break;
-            }
-
-            if tx.send(input.trim().to_string()).is_err() {
-                break;
-            }
-        }
-    });
-
-    rx
-}
-
-fn prompt_user(prompt: &str) -> String {
-    print!("{}", prompt);
-    io::stdout().flush().expect("Failed to flush stdout");
-    let mut input = String::new();
-    io::stdin()
-        .lock()
-        .read_line(&mut input)
-        .expect("Failed to read input");
-    input.trim().to_string()
 }

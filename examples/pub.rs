@@ -8,17 +8,11 @@
 //! cargo run --example pub
 //! ```
 
-use std::io::{self, BufRead, Write};
-use tracing_subscriber::EnvFilter;
-use zenoh::config::Config;
-use zenoh::key_expr::{KeyExpr, OwnedKeyExpr};
-use zenoh_mls::{MlsConfig, MlsSession};
+mod util;
 
-fn init_tracing() {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::from_default_env())
-        .try_init();
-}
+use std::io::{self, BufRead, Write};
+use util::{init_tracing, open_session, prompt_key_expr};
+use zenoh::key_expr::OwnedKeyExpr;
 
 #[tokio::main]
 async fn main() {
@@ -26,26 +20,8 @@ async fn main() {
     println!("Zenoh-MLS Pub Example");
     println!("=====================\n");
 
-    // Prompt for key expression
-    let key_expr_str = prompt_user("Enter key expression to publish on: ");
-    let key_expr: OwnedKeyExpr = KeyExpr::new(&key_expr_str)
-        .expect("Invalid key expression")
-        .into_owned()
-        .into();
-
-    // Prompt for identity
-    let identity = prompt_user("Enter your identity (e.g., 'alice'): ");
-
-    // Create MLS session
-    let mls_config = MlsConfig {
-        zenoh_config: Config::default(),
-        mls_identity: identity.into_bytes(),
-        group_manager: true,
-    };
-
-    let session = MlsSession::open(mls_config)
-        .await
-        .expect("Failed to open MLS session");
+    let key_expr: OwnedKeyExpr = prompt_key_expr("Enter key expression to publish on: ");
+    let session = open_session("Enter your identity (e.g., 'alice'): ", true).await;
 
     // Declare publisher
     let publisher = session
@@ -56,6 +32,7 @@ async fn main() {
     println!("\nPublishing on: {}", key_expr);
     println!("Type messages to send");
     println!("Use /remove <name> to remove a member from the MLS group");
+    println!("Use /update to rotate your MLS key package");
     println!("Use /leave to leave the MLS group and exit");
     println!("Use an empty line to exit without leaving explicitly\n");
 
@@ -101,6 +78,13 @@ async fn main() {
             }
             continue;
         }
+        if message == "/update" {
+            match session.update_own_key_package(&key_expr).await {
+                Ok(()) => println!("Updated own key package."),
+                Err(err) => eprintln!("Failed to update own key package: {}", err),
+            }
+            continue;
+        }
 
         publisher
             .put(message)
@@ -111,15 +95,4 @@ async fn main() {
     }
 
     println!("\nExiting...");
-}
-
-fn prompt_user(prompt: &str) -> String {
-    print!("{}", prompt);
-    io::stdout().flush().expect("Failed to flush stdout");
-    let mut input = String::new();
-    io::stdin()
-        .lock()
-        .read_line(&mut input)
-        .expect("Failed to read input");
-    input.trim().to_string()
 }

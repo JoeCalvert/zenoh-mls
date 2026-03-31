@@ -14,6 +14,7 @@ use openmls::prelude::{
     KeyPackage, LeafNodeIndex, LeafNodeParameters, MlsMessageBodyIn, MlsMessageIn, MlsMessageOut,
     ProcessedMessage, ProtocolMessage, Welcome,
 };
+use openmls::treesync::RatchetTree;
 use openmls::{group::MlsGroup, prelude::SenderRatchetConfiguration};
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_rust_crypto::OpenMlsRustCrypto;
@@ -313,6 +314,11 @@ impl ZenohMlsGroup {
             .members()
             .find(|member| member.credential.serialized_content() == identity)
             .map(|member| member.index)
+    }
+
+    pub async fn export_ratchet_tree(&self) -> RatchetTree {
+        let group = self.inner.read().await;
+        group.export_ratchet_tree()
     }
 
     /// Returns the Zenoh key expression associated with this group.

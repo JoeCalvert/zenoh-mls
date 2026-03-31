@@ -1,16 +1,13 @@
 //! Zenoh-MLS Pub Example
 //!
-//! This example joins an already-bootstrapped MLS group for a key expression,
-//! then repeatedly encrypts and publishes messages to it.
+//! This example creates an MLS group for a key expression,
+//! then encrypts and publishes messages to it while also serving
+//! membership requests and synchronizing commits.
 //!
 //! Usage:
 //! ```bash
-//! cargo run --example coordinator
 //! cargo run --example pub
 //! ```
-//!
-//! Start the coordinator first so the group exists before the publisher tries
-//! to join.
 
 mod util;
 
@@ -27,6 +24,12 @@ async fn main() {
     let key_expr: OwnedKeyExpr = prompt_key_expr("Enter key expression to publish on: ");
     let session = open_session("Enter your identity (e.g., 'alice'): ", false).await;
 
+    // enable MLS in the group
+    session
+        .enable_mls(&key_expr)
+        .await
+        .expect("Failed to create MLS group");
+
     // Declare publisher
     let publisher = session
         .declare_publisher(&key_expr)
@@ -34,6 +37,7 @@ async fn main() {
         .expect("Failed to declare publisher");
 
     println!("\nJoined MLS group on: {}", key_expr);
+    println!("Membership service and commit sync are running for this peer.");
     println!("Type messages to send");
     println!("Use /update to rotate your MLS key package");
     println!("Use /leave to leave the MLS group and exit");

@@ -11,7 +11,7 @@ use crate::mls::identity::MlsIdentity;
 use openmls::prelude::tls_codec::Serialize;
 use openmls::prelude::{
     DeserializeBytes, KeyPackage, KeyPackageIn, LeafNodeIndex, MlsMessageOut,
-    ProcessedMessageContent, ProtocolVersion, Sender,
+    ProcessedMessageContent, ProtocolVersion, RatchetTreeIn, Sender,
 };
 use openmls_rust_crypto::OpenMlsRustCrypto;
 use openmls_traits::OpenMlsProvider;
@@ -112,6 +112,7 @@ impl MembershipService {
         let queryable = session
             .inner()
             .declare_queryable(MlsKeyExpr::new(key_expr).membership()?)
+            .complete(true)
             .await?;
 
         let session = session.clone();
@@ -207,16 +208,15 @@ impl MembershipService {
         tracing::debug!("publishing join commit");
         put_commit(session.inner(), key_expr, commit).await?;
 
-        let welcome_bytes = welcome
+        let ratchet_tree: RatchetTreeIn = group.export_ratchet_tree().await.into();
+        let join_response = (welcome, ratchet_tree);
+        let response_bytes = join_response
             .tls_serialize_detached()
             .map_err(Error::TlsSerialization)?;
 
-        tracing::debug!(
-            welcome_len = welcome_bytes.len(),
-            "replying to join request with welcome"
-        );
+        tracing::debug!("replying to join request with welcome and ratchet tree...");
         query
-            .reply(mls_keyexpr.membership()?, welcome_bytes)
+            .reply(mls_keyexpr.membership()?, response_bytes)
             .await?;
 
         Ok(())
@@ -366,7 +366,7 @@ impl MembershipService {
             .map_err(Error::TlsDeserialization)?;
         Ok(keypackage_in.validate(provider.crypto(), ProtocolVersion::Mls10)?)
     }
-    
+
     pub(crate) fn abort(self) {
         self.task_handle.abort();
     }

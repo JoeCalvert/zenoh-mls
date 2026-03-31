@@ -17,6 +17,8 @@ async fn test_basic_pubsub_with_joining_subscribers() {
     .await
     .unwrap();
 
+    publisher_session.enable_mls(&key_expr).await.unwrap();
+
     let publisher = publisher_session
         .declare_publisher(&key_expr)
         .await

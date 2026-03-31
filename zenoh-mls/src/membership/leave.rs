@@ -37,6 +37,7 @@ pub(crate) async fn request_leave(session: &MlsSession, key_expr: &OwnedKeyExpr)
     let replies = session
         .inner()
         .get(MlsKeyExpr::new(key_expr).membership()?)
+        .target(zenoh::query::QueryTarget::BestMatching)
         .payload(payload)
         .await
         .map_err(Error::ZenohGet)?;

@@ -80,11 +80,9 @@ impl MlsSession {
 
         Ok(session)
     }
-    /// Creates and enables MLS for a key expression owned by this session.
+    /// Creates MLS state for a key expression owned by this session.
     ///
-    /// This initializes a fresh local MLS group for `key_expr`, starts the
-    /// membership queryable used to admit or remove members, and starts the
-    /// background commit synchronizer for incoming group changes.
+    /// This initializes a fresh local MLS group for `key_expr`.
     ///
     /// Use this on the side that is responsible for creating the group. Peers
     /// that want to join an existing group should use
@@ -93,18 +91,10 @@ impl MlsSession {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
-    /// - Group creation fails
-    /// - The membership service cannot be started
-    /// - The commit synchronizer cannot be started
+    /// Returns an error if group creation fails.
     #[tracing::instrument(skip(self))]
     pub async fn enable_mls(&self, key_expr: &OwnedKeyExpr) -> Result<ZenohMlsGroup> {
-        let group = create_group(self, key_expr).await?;
-
-        self.spawn_membership_service(key_expr).await?;
-        self.spawn_commit_sync(key_expr).await?;
-
-        Ok(group)
+        create_group(self, key_expr).await
     }
 
     /// Disables MLS state managed by this session for `key_expr`.
@@ -159,6 +149,7 @@ impl MlsSession {
         tracing::debug!(key_expression=%key_expr, "joining group");
         let group = join_group(self, key_expr).await?;
         self.groups.insert(key_expr.to_owned(), group.clone()).await;
+        self.spawn_membership_service(key_expr).await?;
         self.spawn_commit_sync(key_expr).await?;
 
         tracing::debug!(key_expression=%key_expr, "declaring publisher");
@@ -200,6 +191,7 @@ impl MlsSession {
         tracing::debug!(key_expression=%key_expr, "joining group");
         let group = join_group(self, key_expr).await?;
         self.groups.insert(key_expr.to_owned(), group.clone()).await;
+        self.spawn_membership_service(key_expr).await?;
         self.spawn_commit_sync(key_expr).await?;
 
         tracing::debug!(key_expression=%key_expr, "declaring subscriber");
@@ -323,9 +315,8 @@ impl MlsSession {
     /// When the final local reference is dropped, this requests a leave from
     /// the group and removes the cached group state.
     ///
-    /// Background membership tasks are not stopped here; they are managed
-    /// separately through [`enable_mls`](Self::enable_mls) and
-    /// [`disable_mls`](Self::disable_mls).
+    /// Background tasks started for the group are stopped when the final local
+    /// reference is released.
     pub(crate) async fn release_local_group(&self, key_expr: &OwnedKeyExpr) -> Result<()> {
         let should_leave = {
             let mut refs = self.local_group_refs.write().await;
@@ -348,6 +339,9 @@ impl MlsSession {
 
         request_leave(self, key_expr).await?;
         self.groups.remove(key_expr).await;
+        if let Some(service) = self.membership_services.write().await.remove(key_expr) {
+            service.abort();
+        }
         if let Some(worker) = self.commit_sync_jobs.write().await.remove(key_expr) {
             worker.abort();
         }

@@ -2,7 +2,8 @@ use std::time::Duration;
 
 use openmls::{
     group::{MlsGroupJoinConfig, StagedWelcome},
-    prelude::{DeserializeBytes, MlsMessageBodyIn, MlsMessageIn, Welcome},
+    prelude::{DeserializeBytes, MlsMessageBodyIn, MlsMessageIn, RatchetTreeIn, Welcome},
+    treesync::RatchetTree,
 };
 use zenoh::key_expr::OwnedKeyExpr;
 
@@ -12,8 +13,13 @@ use crate::{Error, MlsSession, Result, mls::group::ZenohMlsGroup};
 use openmls::prelude::tls_codec::Serialize;
 
 pub(crate) enum WelcomeQueryResult {
-    Welcome(Welcome),
+    Welcome(Welcome, RatchetTreeIn),
     NoGroup,
+}
+
+struct JoinResponse {
+    welcome: Welcome,
+    ratchet_tree: RatchetTree,
 }
 
 /// Joins a pre-existing MLS group.
@@ -47,8 +53,8 @@ pub(crate) async fn join_group(
 
     tracing::debug!("trying to join group");
     match query_for_welcome(session, key_expr, Duration::from_secs(1)).await? {
-        WelcomeQueryResult::Welcome(welcome) => {
-            get_group_from_welcome(session, key_expr, welcome).await
+        WelcomeQueryResult::Welcome(welcome, ratchet_tree) => {
+            get_group_from_welcome(session, key_expr, welcome, ratchet_tree).await
         }
         WelcomeQueryResult::NoGroup => Err(Error::GroupNotFound(format!(
             "No existing group found for {}.",
@@ -93,6 +99,7 @@ pub(crate) async fn query_for_welcome(
         .get(mls_keyexpr.membership()?)
         .payload(payload)
         .timeout(timeout_duration)
+        .target(zenoh::query::QueryTarget::BestMatching)
         .await?;
 
     if let Ok(reply) = replies.recv_async().await {
@@ -100,8 +107,8 @@ pub(crate) async fn query_for_welcome(
             Ok(sample) => {
                 let payload = sample.payload().to_bytes();
 
-                let (mls_message, _remaining): (MlsMessageIn, &[u8]) =
-                    MlsMessageIn::tls_deserialize_bytes(&payload)
+                let (mls_message, ratchet_tree): (MlsMessageIn, RatchetTreeIn) =
+                    <(MlsMessageIn, RatchetTreeIn)>::tls_deserialize_exact_bytes(&payload)
                         .map_err(Error::TlsDeserialization)?;
 
                 let welcome = match mls_message.extract() {
@@ -111,7 +118,7 @@ pub(crate) async fn query_for_welcome(
                     }
                 };
 
-                return Ok(WelcomeQueryResult::Welcome(welcome));
+                return Ok(WelcomeQueryResult::Welcome(welcome, ratchet_tree));
             }
             Err(err) => {
                 return Err(Error::UnexpectedMessageType(format!(
@@ -148,12 +155,13 @@ async fn get_group_from_welcome(
     session: &MlsSession,
     key_expr: &OwnedKeyExpr,
     welcome: Welcome,
+    ratchet_tree: RatchetTreeIn,
 ) -> Result<ZenohMlsGroup> {
     let staged_welcome = StagedWelcome::new_from_welcome(
         session.provider(),
         &MlsGroupJoinConfig::default(),
         welcome,
-        None,
+        Some(ratchet_tree.into()),
     )?;
 
     let mls_group = staged_welcome

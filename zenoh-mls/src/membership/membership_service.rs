@@ -366,4 +366,8 @@ impl MembershipService {
             .map_err(Error::TlsDeserialization)?;
         Ok(keypackage_in.validate(provider.crypto(), ProtocolVersion::Mls10)?)
     }
+    
+    pub(crate) fn abort(self) {
+        self.task_handle.abort();
+    }
 }

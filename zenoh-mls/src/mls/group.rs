@@ -18,7 +18,6 @@ use openmls::{group::MlsGroup, prelude::SenderRatchetConfiguration};
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_rust_crypto::OpenMlsRustCrypto;
 use openmls_traits::OpenMlsProvider;
-use sha2::Digest;
 use tokio::sync::RwLock;
 use zenoh::key_expr::OwnedKeyExpr;
 use zenoh::key_expr::keyexpr;
@@ -26,7 +25,7 @@ use zenoh::key_expr::keyexpr;
 /// A thread-safe wrapper around an MLS group for Zenoh communication.
 ///
 /// This type provides synchronized access to an underlying [`MlsGroup`] and
-/// associates it with a Zenoh key expression. .
+/// associates it with a Zenoh key expression.
 #[derive(Clone)]
 pub struct ZenohMlsGroup {
     inner: Arc<RwLock<MlsGroup>>,
@@ -47,16 +46,13 @@ impl ZenohMlsGroup {
         })
     }
 
-    /// Creates a new MLS group with default configuration.
+    /// Creates a new MLS group with the crate's default configuration.
     ///
     /// # Arguments
     ///
     /// * `provider` - The cryptographic backend
     /// * `identity` - The identity of the group creator
-    pub fn create_mls_group(
-        provider: &OpenMlsRustCrypto,
-        identity: &MlsIdentity,
-    ) -> Result<MlsGroup> {
+    pub fn create(provider: &OpenMlsRustCrypto, identity: &MlsIdentity) -> Result<MlsGroup> {
         let group = MlsGroup::builder()
             .padding_size(100)
             .sender_ratchet_configuration(SenderRatchetConfiguration::new(10, 200))
@@ -341,7 +337,7 @@ mod tests {
         let provider = OpenMlsRustCrypto::default();
 
         assert_matches!(
-            ZenohMlsGroup::create_mls_group(
+            ZenohMlsGroup::create(
                 &provider,
                 &MlsIdentity::new(&provider, b"test_user").unwrap()
             ),
@@ -353,7 +349,7 @@ mod tests {
     fn test_zenoh_mls_group_new() {
         let provider = OpenMlsRustCrypto::default();
         let identity = MlsIdentity::new(&provider, b"test_user").unwrap();
-        let mls_group = ZenohMlsGroup::create_mls_group(&provider, &identity).unwrap();
+        let mls_group = ZenohMlsGroup::create(&provider, &identity).unwrap();
         let key_expr: OwnedKeyExpr = "test/key".try_into().unwrap();
         let group = ZenohMlsGroup::new(key_expr, mls_group).unwrap();
 

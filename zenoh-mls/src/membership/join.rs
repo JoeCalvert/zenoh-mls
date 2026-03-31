@@ -11,17 +11,15 @@ use crate::transport::keyexprs::MlsKeyExpr;
 use crate::{Error, MlsSession, Result, mls::group::ZenohMlsGroup};
 use openmls::prelude::tls_codec::Serialize;
 
-enum WelcomeQueryResult {
+pub(crate) enum WelcomeQueryResult {
     Welcome(Welcome),
     NoGroup,
 }
 
-/// Joins an existing group or creates a new one.
+/// Joins a pre-existing MLS group.
 ///
-/// This method implements the join-or-create logic:
 /// 1. Check if group already exists locally
 /// 2. If not, request a welcome message from existing members
-/// 3. If no welcome received, create a new group
 ///
 /// # Arguments
 ///
@@ -29,41 +27,33 @@ enum WelcomeQueryResult {
 ///
 /// # Returns
 ///
-/// The joined or created `ZenohMlsGroup`.
+/// The joined `ZenohMlsGroup`.
 ///
 /// # Errors
 ///
 /// Returns an error if:
 /// - Welcome request fails
-/// - Group creation fails
 /// - Joining from welcome fails
+/// - No existing group is available for `key_expr`
 #[tracing::instrument(skip(session), fields(key_expression = %key_expr))]
-pub(crate) async fn join_or_create_group(
+pub(crate) async fn join_group(
     session: &MlsSession,
     key_expr: &OwnedKeyExpr,
 ) -> Result<ZenohMlsGroup> {
-    tracing::debug!("checking if alerady joined group");
+    tracing::debug!("checking if we are already part of the group...");
     if let Some(group) = session.groups().get(key_expr).await {
         return Ok(group);
     }
 
     tracing::debug!("trying to join group");
     match query_for_welcome(session, key_expr, Duration::from_secs(1)).await? {
-        WelcomeQueryResult::Welcome(welcome) => join_group(session, key_expr, welcome).await,
-        WelcomeQueryResult::NoGroup => {
-            tracing::debug!("group does not exist, creating group...");
-
-            let mls_group =
-                ZenohMlsGroup::create_mls_group(session.provider(), session.identity())?;
-            let group = ZenohMlsGroup::new(key_expr.to_owned(), mls_group)?;
-
-            session
-                .groups()
-                .insert(key_expr.to_owned(), group.clone())
-                .await;
-
-            Ok(group)
+        WelcomeQueryResult::Welcome(welcome) => {
+            get_group_from_welcome(session, key_expr, welcome).await
         }
+        WelcomeQueryResult::NoGroup => Err(Error::GroupNotFound(format!(
+            "No existing group found for {}.",
+            key_expr
+        ))),
     }
 }
 
@@ -80,11 +70,11 @@ pub(crate) async fn join_or_create_group(
 ///
 /// # Returns
 ///
-/// `Ok(Some(welcome))` if a welcome was received,
-/// `Ok(None)` if timed out (no existing group),
+/// `Ok(WelcomeQueryResult::Welcome(_))` if a welcome was received,
+/// `Ok(WelcomeQueryResult::NoGroup)` if the query timed out without a reply,
 /// `Err(...)` if an error occurred.
 #[tracing::instrument(skip(session), fields(key_expression = %key_expr))]
-async fn query_for_welcome(
+pub(crate) async fn query_for_welcome(
     session: &MlsSession,
     key_expr: &OwnedKeyExpr,
     timeout_duration: Duration,
@@ -135,7 +125,7 @@ async fn query_for_welcome(
     Ok(WelcomeQueryResult::NoGroup)
 }
 
-/// Joins a group from a welcome message.
+/// Gets a group from a welcome message.
 ///
 /// Creates a staged welcome from the welcome message, then
 /// constructs the MLS group and stores it.
@@ -154,7 +144,7 @@ async fn query_for_welcome(
 /// Returns an error if:
 /// - Staged welcome creation fails
 /// - Group construction fails
-pub(crate) async fn join_group(
+async fn get_group_from_welcome(
     session: &MlsSession,
     key_expr: &OwnedKeyExpr,
     welcome: Welcome,

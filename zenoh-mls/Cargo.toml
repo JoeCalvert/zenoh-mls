@@ -25,5 +25,9 @@ name = "pub"
 path = "../examples/pub.rs"
 
 [[example]]
+name = "coordinator"
+path = "../examples/coordinator.rs"
+
+[[example]]
 name = "sub"
 path = "../examples/sub.rs"

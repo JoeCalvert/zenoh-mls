@@ -7,7 +7,8 @@ use std::{collections::HashMap, sync::Arc};
 
 use crate::error::{Error, Result};
 use crate::membership::commit_sync::CommitSync;
-use crate::membership::join::join_or_create_group;
+use crate::membership::create::create_group;
+use crate::membership::join::join_group;
 use crate::membership::leave::request_leave;
 use crate::membership::membership_service::MembershipService;
 use crate::membership::update::commit_self_update;
@@ -39,8 +40,8 @@ pub struct MlsSession {
     identity: Arc<MlsIdentity>,
     groups: Arc<GroupRegistry>,
     local_group_refs: Arc<RwLock<HashMap<OwnedKeyExpr, usize>>>,
-    coordinators: Arc<RwLock<HashMap<OwnedKeyExpr, MembershipService>>>,
-    workers: Arc<RwLock<HashMap<OwnedKeyExpr, CommitSync>>>,
+    membership_services: Arc<RwLock<HashMap<OwnedKeyExpr, MembershipService>>>,
+    commit_sync_jobs: Arc<RwLock<HashMap<OwnedKeyExpr, CommitSync>>>,
 }
 
 impl MlsSession {
@@ -73,14 +74,67 @@ impl MlsSession {
             identity,
             groups: Arc::new(crate::mls::registry::GroupRegistry::new()),
             local_group_refs: Arc::new(RwLock::new(HashMap::new())),
-            coordinators: Arc::new(RwLock::new(HashMap::new())),
-            workers: Arc::new(RwLock::new(HashMap::new())),
+            membership_services: Arc::new(RwLock::new(HashMap::new())),
+            commit_sync_jobs: Arc::new(RwLock::new(HashMap::new())),
         };
 
         Ok(session)
     }
+    /// Creates and enables MLS for a key expression owned by this session.
+    ///
+    /// This initializes a fresh local MLS group for `key_expr`, starts the
+    /// membership queryable used to admit or remove members, and starts the
+    /// background commit synchronizer for incoming group changes.
+    ///
+    /// Use this on the side that is responsible for creating the group. Peers
+    /// that want to join an existing group should use
+    /// [`declare_publisher`](Self::declare_publisher) or
+    /// [`declare_subscriber`](Self::declare_subscriber) instead.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if:
+    /// - Group creation fails
+    /// - The membership service cannot be started
+    /// - The commit synchronizer cannot be started
+    #[tracing::instrument(skip(self))]
+    pub async fn enable_mls(&self, key_expr: &OwnedKeyExpr) -> Result<ZenohMlsGroup> {
+        let group = create_group(self, key_expr).await?;
+
+        self.spawn_membership_service(key_expr).await?;
+        self.spawn_commit_sync(key_expr).await?;
+
+        Ok(group)
+    }
+
+    /// Disables MLS state managed by this session for `key_expr`.
+    ///
+    /// This aborts the membership service and commit synchronizer tracked for
+    /// the key expression and removes the cached local group state.
+    ///
+    /// This method does not send a leave request on behalf of joined local
+    /// publishers or subscribers; those still leave through
+    /// [`release_local_group`](Self::release_local_group).
+    #[tracing::instrument(skip(self))]
+    pub async fn disable_mls(&self, key_expr: &OwnedKeyExpr) -> Result<()> {
+        if let Some(service) = self.membership_services.write().await.remove(key_expr) {
+            service.abort();
+        }
+
+        if let Some(worker) = self.commit_sync_jobs.write().await.remove(key_expr) {
+            worker.abort();
+        }
+
+        self.groups.remove(key_expr).await;
+
+        Ok(())
+    }
 
     /// Declares an encrypted publisher for the given key expression.
+    ///
+    /// This joins an already-existing MLS group by querying the membership
+    /// service for a welcome message. It does not create the group if no
+    /// coordinator is available for `key_expr`.
     ///
     /// # Arguments
     ///
@@ -93,8 +147,9 @@ impl MlsSession {
     /// # Errors
     ///
     /// Returns an error if:
-    /// - Group join/creation fails
-    /// - Membership service or commit synchronizer spawning fails
+    /// - Joining the existing group fails
+    /// - No existing group is available for `key_expr`
+    /// - Commit synchronizer spawning fails
     /// - Zenoh publisher declaration fails
     #[tracing::instrument(skip(self))]
     pub async fn declare_publisher<'a>(
@@ -102,9 +157,9 @@ impl MlsSession {
         key_expr: &'a OwnedKeyExpr,
     ) -> Result<MlsPublisher<'a>> {
         tracing::debug!(key_expression=%key_expr, "joining group");
-        let group = join_or_create_group(self, key_expr).await?;
+        let group = join_group(self, key_expr).await?;
         self.groups.insert(key_expr.to_owned(), group.clone()).await;
-        self.ensure_membership_tasks(key_expr, true).await?;
+        self.spawn_commit_sync(key_expr).await?;
 
         tracing::debug!(key_expression=%key_expr, "declaring publisher");
         let publisher = self.inner.declare_publisher(key_expr).await?;
@@ -121,6 +176,10 @@ impl MlsSession {
 
     /// Declares an encrypted subscriber for the given key expression.
     ///
+    /// This joins an already-existing MLS group by querying the membership
+    /// service for a welcome message. It does not create the group if no
+    /// coordinator is available for `key_expr`.
+    ///
     /// # Arguments
     ///
     /// * `key_expr` - The key expression to subscribe to
@@ -132,15 +191,16 @@ impl MlsSession {
     /// # Errors
     ///
     /// Returns an error if:
-    /// - Group join/creation fails
+    /// - Joining the existing group fails
+    /// - No existing group is available for `key_expr`
     /// - Commit synchronizer spawning fails
     /// - Zenoh subscriber declaration fails
     #[tracing::instrument(skip(self))]
     pub async fn declare_subscriber(&self, key_expr: &OwnedKeyExpr) -> Result<MlsSubscriber> {
         tracing::debug!(key_expression=%key_expr, "joining group");
-        let group = join_or_create_group(self, key_expr).await?;
+        let group = join_group(self, key_expr).await?;
         self.groups.insert(key_expr.to_owned(), group.clone()).await;
-        self.ensure_membership_tasks(key_expr, false).await?;
+        self.spawn_commit_sync(key_expr).await?;
 
         tracing::debug!(key_expression=%key_expr, "declaring subscriber");
         let subscriber = self.inner.declare_subscriber(key_expr).await?;
@@ -261,8 +321,11 @@ impl MlsSession {
     /// Releases one local reference to a joined group.
     ///
     /// When the final local reference is dropped, this requests a leave from
-    /// the group, removes the cached group state, and aborts background
-    /// membership tasks associated with the key expression.
+    /// the group and removes the cached group state.
+    ///
+    /// Background membership tasks are not stopped here; they are managed
+    /// separately through [`enable_mls`](Self::enable_mls) and
+    /// [`disable_mls`](Self::disable_mls).
     pub(crate) async fn release_local_group(&self, key_expr: &OwnedKeyExpr) -> Result<()> {
         let should_leave = {
             let mut refs = self.local_group_refs.write().await;
@@ -285,40 +348,42 @@ impl MlsSession {
 
         request_leave(self, key_expr).await?;
         self.groups.remove(key_expr).await;
-
-        if let Some(service) = self.coordinators.write().await.remove(key_expr) {
-            service.task_handle.abort();
-        }
-
-        if let Some(worker) = self.workers.write().await.remove(key_expr) {
+        if let Some(worker) = self.commit_sync_jobs.write().await.remove(key_expr) {
             worker.abort();
         }
 
         Ok(())
     }
 
-    /// Ensures the background membership tasks required for a group are running.
-    async fn ensure_membership_tasks(
-        &self,
-        key_expr: &OwnedKeyExpr,
-        needs_coordinator: bool,
-    ) -> Result<()> {
-        if needs_coordinator && !self.coordinators.read().await.contains_key(key_expr) {
-            let coordinator = MembershipService::spawn(self.clone(), key_expr).await?;
-            self.coordinators
-                .write()
-                .await
-                .insert(key_expr.to_owned(), coordinator);
+    /// Ensures the background commit synchronizer for a group is running.
+    async fn spawn_commit_sync(&self, key_expr: &OwnedKeyExpr) -> Result<()> {
+        if self.commit_sync_jobs.read().await.contains_key(key_expr) {
+            return Ok(());
         }
 
-        if !self.workers.read().await.contains_key(key_expr) {
-            let worker = CommitSync::spawn(self.clone(), key_expr).await?;
-            self.workers
-                .write()
-                .await
-                .insert(key_expr.to_owned(), worker);
+        let mut jobs = self.commit_sync_jobs.write().await;
+        if jobs.contains_key(key_expr) {
+            return Ok(());
         }
 
+        let worker = CommitSync::spawn(self.clone(), key_expr).await?;
+        jobs.insert(key_expr.to_owned(), worker);
+        Ok(())
+    }
+
+    /// Ensures the membership service for a locally created group is running.
+    async fn spawn_membership_service(&self, key_expr: &OwnedKeyExpr) -> Result<()> {
+        if self.membership_services.read().await.contains_key(key_expr) {
+            return Ok(());
+        }
+
+        let mut jobs = self.membership_services.write().await;
+        if jobs.contains_key(key_expr) {
+            return Ok(());
+        }
+
+        let worker = MembershipService::spawn(self.clone(), key_expr).await?;
+        jobs.insert(key_expr.to_owned(), worker);
         Ok(())
     }
 

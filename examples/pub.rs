@@ -1,12 +1,16 @@
 //! Zenoh-MLS Pub Example
 //!
-//! This example prompts the user for a key expression, then repeatedly
-//! queries for messages to encrypt and publish using MLS end-to-end encryption.
+//! This example joins an already-bootstrapped MLS group for a key expression,
+//! then repeatedly encrypts and publishes messages to it.
 //!
 //! Usage:
 //! ```bash
+//! cargo run --example coordinator
 //! cargo run --example pub
 //! ```
+//!
+//! Start the coordinator first so the group exists before the publisher tries
+//! to join.
 
 mod util;
 
@@ -21,7 +25,7 @@ async fn main() {
     println!("=====================\n");
 
     let key_expr: OwnedKeyExpr = prompt_key_expr("Enter key expression to publish on: ");
-    let session = open_session("Enter your identity (e.g., 'alice'): ", true).await;
+    let session = open_session("Enter your identity (e.g., 'alice'): ", false).await;
 
     // Declare publisher
     let publisher = session
@@ -29,9 +33,8 @@ async fn main() {
         .await
         .expect("Failed to declare publisher");
 
-    println!("\nPublishing on: {}", key_expr);
+    println!("\nJoined MLS group on: {}", key_expr);
     println!("Type messages to send");
-    println!("Use /remove <name> to remove a member from the MLS group");
     println!("Use /update to rotate your MLS key package");
     println!("Use /leave to leave the MLS group and exit");
     println!("Use an empty line to exit without leaving explicitly\n");
@@ -60,23 +63,6 @@ async fn main() {
                 .expect("Failed to leave MLS group");
             println!("Left MLS group.");
             return;
-        }
-        if message == "/remove" {
-            println!("Usage: /remove <name>");
-            continue;
-        }
-        if let Some(name) = message.strip_prefix("/remove ") {
-            let name = name.trim();
-            if name.is_empty() {
-                println!("Usage: /remove <name>");
-                continue;
-            }
-
-            match session.remove_member(&key_expr, name.as_bytes()).await {
-                Ok(()) => println!("Removed: {}", name),
-                Err(err) => eprintln!("Failed to remove {}: {}", name, err),
-            }
-            continue;
         }
         if message == "/update" {
             match session.update_own_key_package(&key_expr).await {

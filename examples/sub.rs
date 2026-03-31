@@ -1,12 +1,16 @@
 //! Zenoh-MLS Sub Example
 //!
-//! This example prompts the user for a key expression, then subscribes
-//! to that key expression and prints decrypted messages received.
+//! This example joins an already-bootstrapped MLS group for a key expression,
+//! subscribes to it, and prints decrypted messages received.
 //!
 //! Usage:
 //! ```bash
+//! cargo run --example coordinator
 //! cargo run --example sub
 //! ```
+//!
+//! Start the coordinator first so the group exists before the subscriber tries
+//! to join.
 
 mod util;
 
@@ -29,7 +33,7 @@ async fn main() {
         .await
         .expect("Failed to declare subscriber");
 
-    println!("\nSubscribed to: {}", key_expr);
+    println!("\nJoined MLS group and subscribed to: {}", key_expr);
     println!("Waiting for messages...");
     println!("Type /update to rotate your MLS key package");
     println!("Type /leave to leave the MLS group and exit");

@@ -331,6 +331,11 @@ impl ZenohMlsGroup {
         let group = self.inner.read().await;
         group.own_leaf_index()
     }
+
+    pub async fn members(&self) -> Vec<LeafNodeIndex> {
+        let group = self.inner.read().await;
+        group.members().map(|member| member.index).collect()
+    }
 }
 
 #[cfg(test)]

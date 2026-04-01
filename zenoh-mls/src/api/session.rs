@@ -337,7 +337,20 @@ impl MlsSession {
             return Ok(());
         }
 
-        request_leave(self, key_expr).await?;
+        let group = self
+            .groups
+            .get(key_expr)
+            .await
+            .ok_or(Error::GroupNotFound(format!(
+                "Group {} not found.",
+                key_expr
+            )))?;
+
+        let members = group.members().await;
+        if members.len() > 1 {
+            request_leave(self, key_expr).await?;
+        }
+
         self.groups.remove(key_expr).await;
         if let Some(service) = self.membership_services.write().await.remove(key_expr) {
             service.abort();

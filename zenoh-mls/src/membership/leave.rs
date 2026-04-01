@@ -6,6 +6,7 @@
 
 use openmls::prelude::tls_codec::Serialize;
 use zenoh::key_expr::OwnedKeyExpr;
+use zenoh::sample::Locality;
 
 use crate::error::Result;
 use crate::membership::membership_service::MembershipRequest;
@@ -38,6 +39,7 @@ pub(crate) async fn request_leave(session: &MlsSession, key_expr: &OwnedKeyExpr)
         .inner()
         .get(MlsKeyExpr::new(key_expr).membership()?)
         .target(zenoh::query::QueryTarget::BestMatching)
+        .allowed_destination(Locality::Remote)
         .payload(payload)
         .await
         .map_err(Error::ZenohGet)?;

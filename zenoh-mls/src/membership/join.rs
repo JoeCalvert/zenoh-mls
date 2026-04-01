@@ -3,9 +3,8 @@ use std::time::Duration;
 use openmls::{
     group::{MlsGroupJoinConfig, StagedWelcome},
     prelude::{DeserializeBytes, MlsMessageBodyIn, MlsMessageIn, RatchetTreeIn, Welcome},
-    treesync::RatchetTree,
 };
-use zenoh::key_expr::OwnedKeyExpr;
+use zenoh::{key_expr::OwnedKeyExpr, sample::Locality};
 
 use crate::membership::membership_service::MembershipRequest;
 use crate::transport::keyexprs::MlsKeyExpr;
@@ -15,11 +14,6 @@ use openmls::prelude::tls_codec::Serialize;
 pub(crate) enum WelcomeQueryResult {
     Welcome(Welcome, RatchetTreeIn),
     NoGroup,
-}
-
-struct JoinResponse {
-    welcome: Welcome,
-    ratchet_tree: RatchetTree,
 }
 
 /// Joins a pre-existing MLS group.
@@ -98,8 +92,9 @@ pub(crate) async fn query_for_welcome(
         .inner()
         .get(mls_keyexpr.membership()?)
         .payload(payload)
-        .timeout(timeout_duration)
         .target(zenoh::query::QueryTarget::BestMatching)
+        .allowed_destination(Locality::Remote)
+        .timeout(timeout_duration)
         .await?;
 
     if let Ok(reply) = replies.recv_async().await {
@@ -161,7 +156,7 @@ async fn get_group_from_welcome(
         session.provider(),
         &MlsGroupJoinConfig::default(),
         welcome,
-        Some(ratchet_tree.into()),
+        Some(ratchet_tree),
     )?;
 
     let mls_group = staged_welcome

@@ -5,14 +5,12 @@
 
 use std::{collections::HashMap, sync::Arc};
 
+use crate::api::group_runtime::GroupRuntime;
 use crate::error::{Error, Result};
-use crate::membership::commit_sync::CommitSync;
 use crate::membership::create::create_group;
 use crate::membership::join::join_group;
-use crate::membership::leave::request_leave;
 use crate::membership::membership_service::MembershipService;
 use crate::membership::update::commit_self_update;
-use crate::mls::registry::GroupRegistry;
 use crate::{
     api::publisher::MlsPublisher, api::subscriber::MlsSubscriber, config::MlsConfig,
     mls::group::GroupState, mls::identity::MlsIdentity,
@@ -28,20 +26,14 @@ use zenoh::{
 
 /// Main session type for MLS communication over Zenoh.
 ///
-/// `MlsSession` manages:
-/// - The underlying Zenoh session
-/// - Cryptographic provider and identity
-/// - Group state (mapping key expressions to MLS groups)
-/// - Join services and commit synchronizers for each group
+/// `MlsSession` wraps a Zenoh session with the local MLS identity and a cache
+/// of joined or locally created MLS runtimes, one per key expression.
 #[derive(Clone)]
 pub struct MlsSession {
     inner: Arc<Session>,
     provider: Arc<OpenMlsRustCrypto>,
     identity: Arc<MlsIdentity>,
-    groups: Arc<GroupRegistry>,
-    local_group_refs: Arc<RwLock<HashMap<OwnedKeyExpr, usize>>>,
-    membership_services: Arc<RwLock<HashMap<OwnedKeyExpr, MembershipService>>>,
-    commit_sync_jobs: Arc<RwLock<HashMap<OwnedKeyExpr, CommitSync>>>,
+    runtimes: Arc<RwLock<HashMap<OwnedKeyExpr, Arc<GroupRuntime>>>>,
 }
 
 impl MlsSession {
@@ -72,14 +64,12 @@ impl MlsSession {
             inner: Arc::new(session),
             provider,
             identity,
-            groups: Arc::new(crate::mls::registry::GroupRegistry::new()),
-            local_group_refs: Arc::new(RwLock::new(HashMap::new())),
-            membership_services: Arc::new(RwLock::new(HashMap::new())),
-            commit_sync_jobs: Arc::new(RwLock::new(HashMap::new())),
+            runtimes: Arc::new(RwLock::new(HashMap::new())),
         };
 
         Ok(session)
     }
+
     /// Creates MLS state for a key expression owned by this session.
     ///
     /// This initializes a fresh local MLS group for `key_expr`.
@@ -94,28 +84,20 @@ impl MlsSession {
     /// Returns an error if group creation fails.
     #[tracing::instrument(skip(self))]
     pub async fn enable_mls(&self, key_expr: &OwnedKeyExpr) -> Result<GroupState> {
-        create_group(self, key_expr).await
+        let group = create_group(self, key_expr).await?;
+        self.insert_runtime(key_expr, group.clone()).await;
+        Ok(group)
     }
 
-    /// Disables MLS state managed by this session for `key_expr`.
+    /// Removes local MLS state managed by this session for `key_expr`.
     ///
-    /// This aborts the membership service and commit synchronizer tracked for
-    /// the key expression and removes the cached local group state.
-    ///
-    /// This method does not send a leave request on behalf of joined local
-    /// publishers or subscribers; those still leave through
-    /// [`release_local_group`](Self::release_local_group).
+    /// This stops background workers and drops the cached runtime without
+    /// sending a leave request on behalf of active local handles.
     #[tracing::instrument(skip(self))]
     pub async fn disable_mls(&self, key_expr: &OwnedKeyExpr) -> Result<()> {
-        if let Some(service) = self.membership_services.write().await.remove(key_expr) {
-            service.abort();
+        if let Some(runtime) = self.remove_runtime(key_expr).await {
+            runtime.disable().await;
         }
-
-        if let Some(worker) = self.commit_sync_jobs.write().await.remove(key_expr) {
-            worker.abort();
-        }
-
-        self.groups.remove(key_expr).await;
 
         Ok(())
     }
@@ -146,23 +128,14 @@ impl MlsSession {
         &'a self,
         key_expr: &'a OwnedKeyExpr,
     ) -> Result<MlsPublisher<'a>> {
-        tracing::debug!(key_expression=%key_expr, "joining group");
-        let group = join_group(self, key_expr).await?;
-        self.groups.insert(key_expr.to_owned(), group.clone()).await;
-        self.spawn_membership_service(key_expr).await?;
-        self.spawn_commit_sync(key_expr).await?;
+        let runtime = self.join_group(key_expr).await?;
+        runtime.spawn_membership_service(self).await?;
+        runtime.spawn_commit_sync(self).await?;
 
         tracing::debug!(key_expression=%key_expr, "declaring publisher");
         let publisher = self.inner.declare_publisher(key_expr).await?;
-        self.retain_local_group(key_expr).await;
-        Ok(MlsPublisher::new(
-            publisher,
-            self.clone(),
-            key_expr.to_owned(),
-            group,
-            self.provider.clone(),
-            self.identity.clone(),
-        ))
+        runtime.retain_local();
+        Ok(MlsPublisher::new(publisher, self.clone(), runtime))
     }
 
     /// Declares an encrypted subscriber for the given key expression.
@@ -188,22 +161,14 @@ impl MlsSession {
     /// - Zenoh subscriber declaration fails
     #[tracing::instrument(skip(self))]
     pub async fn declare_subscriber(&self, key_expr: &OwnedKeyExpr) -> Result<MlsSubscriber> {
-        tracing::debug!(key_expression=%key_expr, "joining group");
-        let group = join_group(self, key_expr).await?;
-        self.groups.insert(key_expr.to_owned(), group.clone()).await;
-        self.spawn_membership_service(key_expr).await?;
-        self.spawn_commit_sync(key_expr).await?;
+        let runtime = self.join_group(key_expr).await?;
+        runtime.spawn_membership_service(self).await?;
+        runtime.spawn_commit_sync(self).await?;
 
         tracing::debug!(key_expression=%key_expr, "declaring subscriber");
         let subscriber = self.inner.declare_subscriber(key_expr).await?;
-        self.retain_local_group(key_expr).await;
-        Ok(MlsSubscriber::new(
-            subscriber,
-            self.clone(),
-            key_expr.to_owned(),
-            group,
-            self.provider.clone(),
-        ))
+        runtime.retain_local();
+        Ok(MlsSubscriber::new(subscriber, self.clone(), runtime))
     }
 
     /// Publishes an encrypted payload to the given key expression.
@@ -224,10 +189,8 @@ impl MlsSession {
     /// - Publishing fails
     #[tracing::instrument(skip(self, payload))]
     pub async fn put(&self, key_expr: &OwnedKeyExpr, payload: impl Into<ZBytes>) -> Result<()> {
-        tracing::debug!(key_expression=%key_expr, "getting group");
-        let group = self
-            .groups
-            .get(key_expr)
+        let runtime = self
+            .get_runtime(key_expr)
             .await
             .ok_or(Error::GroupNotFound(format!(
                 "Group {} not found.",
@@ -235,7 +198,8 @@ impl MlsSession {
             )))?;
 
         tracing::debug!(key_expression=%key_expr, "creating MLS message");
-        let encrypted_payload = group
+        let encrypted_payload = runtime
+            .group()
             .create_message(
                 &self.provider,
                 self.identity.signature_keys(),
@@ -282,8 +246,7 @@ impl MlsSession {
         tracing::debug!(key_expression = %key_expr, "removing group member");
 
         let group = self
-            .groups
-            .get(key_expr)
+            .get_group(key_expr)
             .await
             .ok_or(Error::GroupNotFound(format!(
                 "Group {} not found.",
@@ -302,102 +265,13 @@ impl MlsSession {
         MembershipService::remove_member(self, key_expr, &[leaf_index]).await
     }
 
+    /// Rotates this member's key package inside the local MLS group.
     #[tracing::instrument(skip(self))]
     pub async fn update_own_key_package(&self, key_expr: &OwnedKeyExpr) -> Result<()> {
         tracing::debug!(key_expression = %key_expr, "updating own group member");
 
         commit_self_update(self, key_expr).await?;
         Ok(())
-    }
-
-    /// Releases one local reference to a joined group.
-    ///
-    /// When the final local reference is dropped, this requests a leave from
-    /// the group and removes the cached group state.
-    ///
-    /// Background tasks started for the group are stopped when the final local
-    /// reference is released.
-    pub(crate) async fn release_local_group(&self, key_expr: &OwnedKeyExpr) -> Result<()> {
-        let should_leave = {
-            let mut refs = self.local_group_refs.write().await;
-            match refs.get_mut(key_expr) {
-                Some(count) if *count > 1 => {
-                    *count -= 1;
-                    false
-                }
-                Some(_) => {
-                    refs.remove(key_expr);
-                    true
-                }
-                None => false,
-            }
-        };
-
-        if !should_leave {
-            return Ok(());
-        }
-
-        let group = self
-            .groups
-            .get(key_expr)
-            .await
-            .ok_or(Error::GroupNotFound(format!(
-                "Group {} not found.",
-                key_expr
-            )))?;
-
-        let members = group.members().await;
-        if members.len() > 1 {
-            request_leave(self, key_expr).await?;
-        }
-
-        self.groups.remove(key_expr).await;
-        if let Some(service) = self.membership_services.write().await.remove(key_expr) {
-            service.abort();
-        }
-        if let Some(worker) = self.commit_sync_jobs.write().await.remove(key_expr) {
-            worker.abort();
-        }
-
-        Ok(())
-    }
-
-    /// Ensures the background commit synchronizer for a group is running.
-    async fn spawn_commit_sync(&self, key_expr: &OwnedKeyExpr) -> Result<()> {
-        if self.commit_sync_jobs.read().await.contains_key(key_expr) {
-            return Ok(());
-        }
-
-        let mut jobs = self.commit_sync_jobs.write().await;
-        if jobs.contains_key(key_expr) {
-            return Ok(());
-        }
-
-        let worker = CommitSync::spawn(self.clone(), key_expr).await?;
-        jobs.insert(key_expr.to_owned(), worker);
-        Ok(())
-    }
-
-    /// Ensures the membership service for a locally created group is running.
-    async fn spawn_membership_service(&self, key_expr: &OwnedKeyExpr) -> Result<()> {
-        if self.membership_services.read().await.contains_key(key_expr) {
-            return Ok(());
-        }
-
-        let mut jobs = self.membership_services.write().await;
-        if jobs.contains_key(key_expr) {
-            return Ok(());
-        }
-
-        let worker = MembershipService::spawn(self.clone(), key_expr).await?;
-        jobs.insert(key_expr.to_owned(), worker);
-        Ok(())
-    }
-
-    /// Increments the local reference count for a joined group.
-    async fn retain_local_group(&self, key_expr: &OwnedKeyExpr) {
-        let mut refs = self.local_group_refs.write().await;
-        *refs.entry(key_expr.to_owned()).or_insert(0) += 1;
     }
 
     /// Returns a reference to the inner Zenoh session.
@@ -410,18 +284,69 @@ impl MlsSession {
         &self.provider
     }
 
-    /// Returns a reference to this session's identity.
+    /// Returns a reference to this session's local MLS identity.
     pub(crate) fn identity(&self) -> &MlsIdentity {
         &self.identity
     }
 
-    /// Returns the registry holding this session's local MLS groups.
-    pub(crate) fn groups(&self) -> &Arc<GroupRegistry> {
-        &self.groups
+    /// Returns the runtime currently associated with `key_expr`, if any.
+    pub(crate) async fn get_runtime(&self, key_expr: &OwnedKeyExpr) -> Option<Arc<GroupRuntime>> {
+        self.runtimes.read().await.get(key_expr).cloned()
     }
 
-    /// Looks up a local MLS group by key expression.
+    /// Returns the local MLS group for `key_expr`, if the session has one.
     pub(crate) async fn get_group(&self, key_expr: &OwnedKeyExpr) -> Option<GroupState> {
-        self.groups.get(key_expr).await
+        self.get_runtime(key_expr)
+            .await
+            .map(|runtime| runtime.group().clone())
+    }
+
+    /// Removes and returns the runtime associated with `key_expr`, if present.
+    pub(crate) async fn remove_runtime(
+        &self,
+        key_expr: &OwnedKeyExpr,
+    ) -> Option<Arc<GroupRuntime>> {
+        self.runtimes.write().await.remove(key_expr)
+    }
+
+    /// Releases one local reference to a joined group.
+    ///
+    /// When the final local reference is dropped, this requests a leave from
+    /// the group and removes the cached group state.
+    ///
+    /// Background tasks started for the group are stopped when the final local
+    /// reference is released.
+    pub(crate) async fn release_local_group(&self, key_expr: &OwnedKeyExpr) -> Result<()> {
+        if let Some(runtime) = self.get_runtime(key_expr).await
+            && runtime.release_local(self).await?
+        {
+            self.remove_runtime(key_expr).await;
+        }
+
+        Ok(())
+    }
+
+    /// Returns an existing runtime for `key_expr` or joins the remote group.
+    async fn join_group(&self, key_expr: &OwnedKeyExpr) -> Result<Arc<GroupRuntime>> {
+        if let Some(runtime) = self.get_runtime(key_expr).await {
+            return Ok(runtime);
+        }
+
+        tracing::debug!(key_expression = %key_expr, "joining group");
+        let group = join_group(self, key_expr).await?;
+        Ok(self.insert_runtime(key_expr, group).await)
+    }
+
+    /// Inserts a runtime for `key_expr` if absent and returns the shared entry.
+    async fn insert_runtime(
+        &self,
+        key_expr: &OwnedKeyExpr,
+        group: GroupState,
+    ) -> Arc<GroupRuntime> {
+        let mut runtimes = self.runtimes.write().await;
+        runtimes
+            .entry(key_expr.to_owned())
+            .or_insert_with(|| Arc::new(GroupRuntime::new(key_expr.to_owned(), group)))
+            .clone()
     }
 }

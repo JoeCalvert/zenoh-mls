@@ -17,8 +17,7 @@ use crate::{Error, MlsSession};
 #[tracing::instrument(skip(session), fields(key_expression = %key_expr))]
 pub(crate) async fn request_leave(session: &MlsSession, key_expr: &OwnedKeyExpr) -> Result<()> {
     let group = session
-        .groups()
-        .get(key_expr)
+        .get_group(key_expr)
         .await
         .ok_or(Error::GroupNotFound(format!(
             "Group {} not found.",

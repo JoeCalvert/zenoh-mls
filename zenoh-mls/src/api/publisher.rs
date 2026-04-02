@@ -4,17 +4,14 @@
 //! messages to an MLS group.
 
 use openmls::prelude::tls_codec::Serialize;
-use openmls_rust_crypto::OpenMlsRustCrypto;
-use std::sync::Arc;
 use zenoh::{
     bytes::{Encoding, ZBytes},
-    key_expr::OwnedKeyExpr,
     pubsub::Publisher,
 };
 
-use crate::api::session::MlsSession;
+use crate::api::{group_runtime::GroupRuntime, session::MlsSession};
 use crate::error::{Error, Result};
-use crate::{mls::group::GroupState, mls::identity::MlsIdentity};
+use std::sync::Arc;
 
 /// An encrypted publisher for an MLS group.
 ///
@@ -24,10 +21,7 @@ use crate::{mls::group::GroupState, mls::identity::MlsIdentity};
 pub struct MlsPublisher<'a> {
     inner: Publisher<'a>,
     session: MlsSession,
-    key_expr: OwnedKeyExpr,
-    group: GroupState,
-    provider: Arc<OpenMlsRustCrypto>,
-    identity: Arc<MlsIdentity>,
+    runtime: Arc<GroupRuntime>,
 }
 
 impl<'a> MlsPublisher<'a> {
@@ -39,21 +33,15 @@ impl<'a> MlsPublisher<'a> {
     /// * `group` - The MLS group for encryption
     /// * `provider` - The cryptographic backend
     /// * `identity` - The identity for signing messages
-    pub fn new(
+    pub(crate) fn new(
         inner: Publisher<'a>,
         session: MlsSession,
-        key_expr: OwnedKeyExpr,
-        group: GroupState,
-        provider: Arc<OpenMlsRustCrypto>,
-        identity: Arc<MlsIdentity>,
+        runtime: Arc<GroupRuntime>,
     ) -> Self {
         Self {
             inner,
             session,
-            key_expr,
-            group,
-            provider,
-            identity,
+            runtime,
         }
     }
 
@@ -77,15 +65,16 @@ impl<'a> MlsPublisher<'a> {
         let payload = payload.into();
         let plaintext = payload.to_bytes();
         tracing::debug!(
-            key_expression = %self.key_expr,
+            key_expression = %self.runtime.key_expr(),
             payload_len = plaintext.len(),
             "encrypting payload"
         );
         let encrypted_payload = self
-            .group
+            .runtime
+            .group()
             .create_message(
-                &self.provider,
-                self.identity.signature_keys(),
+                self.session.provider(),
+                self.session.identity().signature_keys(),
                 plaintext.as_ref(),
             )
             .await?;
@@ -95,7 +84,7 @@ impl<'a> MlsPublisher<'a> {
             .map_err(Error::TlsSerialization)?;
 
         tracing::debug!(
-            key_expression = %self.key_expr,
+            key_expression = %self.runtime.key_expr(),
             ciphertext_len = encrypted_payload_bytes.len(),
             "publishing encrypted payload"
         );
@@ -111,11 +100,13 @@ impl<'a> MlsPublisher<'a> {
     /// Undeclares publisher and leaves the MLS group.
     #[tracing::instrument(skip(self))]
     pub async fn undeclare(self) -> Result<()> {
-        tracing::debug!(key_expression = %self.key_expr, "undeclaring publisher");
+        tracing::debug!(key_expression = %self.runtime.key_expr(), "undeclaring publisher");
         self.inner
             .undeclare()
             .await
             .map_err(Error::ZenohUndeclare)?;
-        self.session.release_local_group(&self.key_expr).await
+        self.session
+            .release_local_group(self.runtime.key_expr())
+            .await
     }
 }

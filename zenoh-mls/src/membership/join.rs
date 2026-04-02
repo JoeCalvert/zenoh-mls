@@ -41,7 +41,7 @@ pub(crate) async fn join_group(
     key_expr: &OwnedKeyExpr,
 ) -> Result<GroupState> {
     tracing::debug!("checking if we are already part of the group...");
-    if let Some(group) = session.groups().get(key_expr).await {
+    if let Some(group) = session.get_group(key_expr).await {
         return Ok(group);
     }
 
@@ -148,7 +148,7 @@ pub(crate) async fn query_for_welcome(
 /// - Group construction fails
 async fn get_group_from_welcome(
     session: &MlsSession,
-    key_expr: &OwnedKeyExpr,
+    _key_expr: &OwnedKeyExpr,
     welcome: Welcome,
     ratchet_tree: RatchetTreeIn,
 ) -> Result<GroupState> {
@@ -163,10 +163,5 @@ async fn get_group_from_welcome(
         .into_group(session.provider())
         .map_err(Error::GroupFromStagedWelcome)?;
 
-    let group = GroupState::new(mls_group)?;
-    session
-        .groups()
-        .insert(key_expr.to_owned(), group.clone())
-        .await;
-    Ok(group)
+    GroupState::new(mls_group)
 }

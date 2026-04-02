@@ -1,8 +1,7 @@
 //! Zenoh-MLS Sub Example
 //!
 //! This example joins an already created MLS group for a key expression,
-//! subscribes to it, and prints decrypted messages received while also serving
-//! membership requests and synchronizing commits.
+//! subscribes to it, and prints decrypted messages received.
 //!
 //! Usage:
 //! ```bash
@@ -22,7 +21,7 @@ async fn main() {
     println!("=====================\n");
 
     let key_expr: OwnedKeyExpr = prompt_key_expr("Enter key expression to subscribe to: ");
-    let session = open_session("Enter your identity (e.g., 'bob'): ", false).await;
+    let session = open_session("Enter your identity (e.g., 'bob'): ").await;
 
     // Declare subscriber
     let subscriber = session
@@ -31,7 +30,6 @@ async fn main() {
         .expect("Failed to declare subscriber");
 
     println!("\nJoined MLS group and subscribed to: {}", key_expr);
-    println!("Membership service and commit sync are running for this peer.");
     println!("Waiting for messages...");
     println!("Type /update to rotate your MLS key package");
     println!("Type /leave to leave the MLS group and exit");

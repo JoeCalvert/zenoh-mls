@@ -12,7 +12,6 @@ async fn test_basic_pubsub_with_joining_subscribers() {
     let publisher_session = MlsSession::open(MlsConfig {
         zenoh_config: Config::default(),
         mls_identity: publisher_identity.to_vec(),
-        group_manager: true,
     })
     .await
     .unwrap();
@@ -27,7 +26,6 @@ async fn test_basic_pubsub_with_joining_subscribers() {
     let subscriber1_session = MlsSession::open(MlsConfig {
         zenoh_config: Config::default(),
         mls_identity: subscriber1_identity.to_vec(),
-        group_manager: false,
     })
     .await
     .unwrap();
@@ -49,7 +47,6 @@ async fn test_basic_pubsub_with_joining_subscribers() {
     let subscriber2_session = MlsSession::open(MlsConfig {
         zenoh_config: Config::default(),
         mls_identity: subscriber2_identity.to_vec(),
-        group_manager: false,
     })
     .await
     .unwrap();
@@ -76,12 +73,15 @@ async fn test_basic_pubsub_with_joining_subscribers() {
     assert_eq!(&plaintext2_sub2[..], b"message2");
 
     subscriber1.undeclare().await.unwrap();
-    
+
     // Give the leave request time to be processed and the resulting commit to
     // be synchronized.
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    
-    subscriber2_session.update_own_key_package(&key_expr).await.unwrap();
+
+    subscriber2_session
+        .update_own_key_package(&key_expr)
+        .await
+        .unwrap();
 
     // Give the leave request time to be processed and the resulting commit to
     // be synchronized.

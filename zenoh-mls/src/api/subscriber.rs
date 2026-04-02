@@ -6,13 +6,11 @@
 use std::sync::Arc;
 
 use openmls::prelude::ProcessedMessageContent;
-use openmls_rust_crypto::OpenMlsRustCrypto;
-use zenoh::{handlers::fifo, key_expr::OwnedKeyExpr, pubsub::Subscriber, sample::Sample};
+use zenoh::{handlers::fifo, pubsub::Subscriber, sample::Sample};
 
-use crate::api::session::MlsSession;
+use crate::api::{group_runtime::GroupRuntime, session::MlsSession};
 use crate::error::{Error, Result};
 use crate::membership::decode_protocol_message;
-use crate::mls::group::GroupState;
 
 /// An encrypted subscriber for an MLS group.
 ///
@@ -22,9 +20,7 @@ use crate::mls::group::GroupState;
 pub struct MlsSubscriber {
     inner: Subscriber<fifo::FifoChannelHandler<Sample>>,
     session: MlsSession,
-    key_expr: OwnedKeyExpr,
-    group: GroupState,
-    provider: Arc<OpenMlsRustCrypto>,
+    runtime: Arc<GroupRuntime>,
 }
 
 impl MlsSubscriber {
@@ -35,19 +31,15 @@ impl MlsSubscriber {
     /// * `inner` - The underlying Zenoh subscriber
     /// * `group` - The MLS group for decryption
     /// * `provider` - The cryptographic backend
-    pub fn new(
+    pub(crate) fn new(
         inner: Subscriber<fifo::FifoChannelHandler<Sample>>,
         session: MlsSession,
-        key_expr: OwnedKeyExpr,
-        group: GroupState,
-        provider: Arc<OpenMlsRustCrypto>,
+        runtime: Arc<GroupRuntime>,
     ) -> Self {
         Self {
             inner,
             session,
-            key_expr,
-            group,
-            provider,
+            runtime,
         }
     }
 
@@ -74,7 +66,7 @@ impl MlsSubscriber {
     /// - Decryption fails
     #[tracing::instrument(skip(self))]
     pub async fn recv_async(&self) -> Result<ProcessedMessageContent> {
-        tracing::debug!(key_expression = %self.key_expr, "waiting for encrypted payload");
+        tracing::debug!(key_expression = %self.runtime.key_expr(), "waiting for encrypted payload");
 
         let sample = self
             .inner
@@ -84,22 +76,23 @@ impl MlsSubscriber {
 
         let ciphertext = sample.payload().to_bytes();
         tracing::debug!(
-            key_expression = %self.key_expr,
+            key_expression = %self.runtime.key_expr(),
             ciphertext_len = ciphertext.len(),
             "received encrypted payload"
         );
 
         let processed_message = self
-            .group
+            .runtime
+            .group()
             .process_message(
-                &self.provider,
+                self.session.provider(),
                 decode_protocol_message(&ciphertext, "application message")?,
             )
             .await?;
 
         let content = processed_message.into_content();
         tracing::debug!(
-            key_expression = %self.key_expr,
+            key_expression = %self.runtime.key_expr(),
             message_kind = ?content,
             "decrypted incoming message"
         );
@@ -110,11 +103,13 @@ impl MlsSubscriber {
     /// Undeclares subscriber and leaves the MLS group.
     #[tracing::instrument(skip(self))]
     pub async fn undeclare(self) -> Result<()> {
-        tracing::debug!(key_expression = %self.key_expr, "undeclaring subscriber");
+        tracing::debug!(key_expression = %self.runtime.key_expr(), "undeclaring subscriber");
         self.inner
             .undeclare()
             .await
             .map_err(Error::ZenohUndeclare)?;
-        self.session.release_local_group(&self.key_expr).await
+        self.session
+            .release_local_group(self.runtime.key_expr())
+            .await
     }
 }

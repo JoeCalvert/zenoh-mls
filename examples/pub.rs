@@ -1,8 +1,7 @@
 //! Zenoh-MLS Pub Example
 //!
-//! This example creates an MLS group for a key expression,
-//! then encrypts and publishes messages to it while also serving
-//! membership requests and synchronizing commits.
+//! This example creates an MLS group for a key expression and then publishes
+//! encrypted messages to it.
 //!
 //! Usage:
 //! ```bash
@@ -22,7 +21,7 @@ async fn main() {
     println!("=====================\n");
 
     let key_expr: OwnedKeyExpr = prompt_key_expr("Enter key expression to publish on: ");
-    let session = open_session("Enter your identity (e.g., 'alice'): ", false).await;
+    let session = open_session("Enter your identity (e.g., 'alice'): ").await;
 
     // enable MLS in the group
     session
@@ -37,7 +36,6 @@ async fn main() {
         .expect("Failed to declare publisher");
 
     println!("\nJoined MLS group on: {}", key_expr);
-    println!("Membership service and commit sync are running for this peer.");
     println!("Type messages to send");
     println!("Use /update to rotate your MLS key package");
     println!("Use /leave to leave the MLS group and exit");

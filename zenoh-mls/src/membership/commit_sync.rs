@@ -123,7 +123,7 @@ impl CommitSync {
                     .await?;
                 if self_removed {
                     tracing::debug!("processed commit removed local member from group");
-                    session.groups().remove(key_expr).await;
+                    session.remove_runtime(key_expr).await;
                 } else {
                     tracing::debug!("processed remote staged commit");
                 }

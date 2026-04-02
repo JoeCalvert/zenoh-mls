@@ -34,12 +34,11 @@ pub fn prompt_key_expr(prompt: &str) -> OwnedKeyExpr {
         .into()
 }
 
-pub async fn open_session(identity_prompt: &str, group_manager: bool) -> MlsSession {
+pub async fn open_session(identity_prompt: &str) -> MlsSession {
     let identity = prompt_user(identity_prompt);
     let mls_config = MlsConfig {
         zenoh_config: Config::default(),
         mls_identity: identity.into_bytes(),
-        group_manager,
     };
 
     MlsSession::open(mls_config)

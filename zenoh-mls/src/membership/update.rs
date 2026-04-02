@@ -15,8 +15,7 @@ pub(crate) async fn commit_self_update(
     key_expr: &OwnedKeyExpr,
 ) -> Result<()> {
     let group = session
-        .groups()
-        .get(key_expr)
+        .get_group(key_expr)
         .await
         .ok_or(Error::GroupNotFound(format!(
             "Group {} not found.",

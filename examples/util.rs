@@ -2,14 +2,17 @@ use std::io::{self, BufRead, Write};
 
 use tokio::sync::mpsc;
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::Directive;
 use zenoh::config::Config;
 use zenoh::key_expr::{KeyExpr, OwnedKeyExpr};
 use zenoh_mls::{MlsConfig, MlsSession};
 
 pub fn init_tracing() {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::from_default_env())
-        .try_init();
+    // Disable admin logs to ignore noisy errors on leave
+    // TODO: investigate further
+    let filter = EnvFilter::from_default_env()
+        .add_directive("zenoh::api::admin=off".parse::<Directive>().unwrap());
+    let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
 }
 
 pub fn prompt_user(prompt: &str) -> String {

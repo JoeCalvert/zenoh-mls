@@ -14,7 +14,7 @@ use zenoh::{
 
 use crate::api::session::MlsSession;
 use crate::error::{Error, Result};
-use crate::{mls::group::ZenohMlsGroup, mls::identity::MlsIdentity};
+use crate::{mls::group::GroupState, mls::identity::MlsIdentity};
 
 /// An encrypted publisher for an MLS group.
 ///
@@ -25,7 +25,7 @@ pub struct MlsPublisher<'a> {
     inner: Publisher<'a>,
     session: MlsSession,
     key_expr: OwnedKeyExpr,
-    group: ZenohMlsGroup,
+    group: GroupState,
     provider: Arc<OpenMlsRustCrypto>,
     identity: Arc<MlsIdentity>,
 }
@@ -43,7 +43,7 @@ impl<'a> MlsPublisher<'a> {
         inner: Publisher<'a>,
         session: MlsSession,
         key_expr: OwnedKeyExpr,
-        group: ZenohMlsGroup,
+        group: GroupState,
         provider: Arc<OpenMlsRustCrypto>,
         identity: Arc<MlsIdentity>,
     ) -> Self {

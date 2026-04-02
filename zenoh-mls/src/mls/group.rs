@@ -1,18 +1,18 @@
 //! MLS group management and operations.
 //!
-//! This module provides the [`ZenohMlsGroup`] type, which wraps an MLS group
-//! with thread-safe access and Zenoh-specific functionality.
+//! This module provides the [`GroupState`] type, which wraps an MLS group with
+//! thread-safe access.
 
 use std::sync::Arc;
 
-use crate::error::{Error, Result};
+use crate::Error;
+use crate::error::Result;
 use crate::{DEFAULT_CIPHERSUITE, mls::identity::MlsIdentity};
 use openmls::group::{QueuedProposal, StagedCommit};
 use openmls::prelude::group_info::GroupInfo;
-use openmls::prelude::tls_codec::Deserialize;
 use openmls::prelude::{
-    KeyPackage, LeafNodeIndex, LeafNodeParameters, MlsMessageBodyIn, MlsMessageIn, MlsMessageOut,
-    ProcessedMessage, ProtocolMessage, Welcome,
+    KeyPackage, LeafNodeIndex, LeafNodeParameters, MlsMessageOut, ProcessedMessage,
+    ProtocolMessage, Welcome,
 };
 use openmls::treesync::RatchetTree;
 use openmls::{group::MlsGroup, prelude::SenderRatchetConfiguration};
@@ -20,30 +20,24 @@ use openmls_basic_credential::SignatureKeyPair;
 use openmls_rust_crypto::OpenMlsRustCrypto;
 use openmls_traits::OpenMlsProvider;
 use tokio::sync::RwLock;
-use zenoh::key_expr::OwnedKeyExpr;
-use zenoh::key_expr::keyexpr;
 
-/// A thread-safe wrapper around an MLS group for Zenoh communication.
+/// A thread-safe wrapper around an MLS group.
 ///
-/// This type provides synchronized access to an underlying [`MlsGroup`] and
-/// associates it with a Zenoh key expression.
+/// This type provides synchronized access to an underlying [`MlsGroup`].
 #[derive(Clone)]
-pub struct ZenohMlsGroup {
+pub struct GroupState {
     inner: Arc<RwLock<MlsGroup>>,
-    key_expr: OwnedKeyExpr,
 }
 
-impl ZenohMlsGroup {
-    /// Creates a new `ZenohMlsGroup` from an existing MLS group.
+impl GroupState {
+    /// Creates a new `GroupState` from an existing MLS group.
     ///
     /// # Arguments
     ///
-    /// * `key_expr` - The Zenoh key expression associated with this group
     /// * `group` - The underlying MLS group
-    pub fn new(key_expr: OwnedKeyExpr, group: MlsGroup) -> Result<Self> {
+    pub fn new(group: MlsGroup) -> Result<Self> {
         Ok(Self {
             inner: Arc::new(RwLock::new(group)),
-            key_expr,
         })
     }
 
@@ -93,16 +87,18 @@ impl ZenohMlsGroup {
         Ok(group.create_message(provider, signer, message)?)
     }
 
-    /// Processes an incoming MLS message.
+    /// Processes a decoded MLS protocol message.
     ///
     /// Decrypts and validates the message, returning the processed content.
     /// The caller should check the returned [`ProcessedMessage`] for the
     /// actual message content or staged commits.
     ///
+    /// Decoding from the wire format is handled by the caller.
+    ///
     /// # Arguments
     ///
     /// * `provider` - The cryptographic backend
-    /// * `message` - The serialized MLS message bytes
+    /// * `message` - The decoded MLS protocol message
     ///
     /// # Returns
     ///
@@ -113,23 +109,10 @@ impl ZenohMlsGroup {
     pub async fn process_message(
         &self,
         provider: &OpenMlsRustCrypto,
-        message: &[u8],
+        message: ProtocolMessage,
     ) -> Result<ProcessedMessage> {
-        let mls_message =
-            MlsMessageIn::tls_deserialize_exact(message).map_err(Error::TlsDeserialization)?;
-
-        let protocol_message = match mls_message.extract() {
-            MlsMessageBodyIn::PrivateMessage(m) => ProtocolMessage::from(m),
-            MlsMessageBodyIn::PublicMessage(m) => ProtocolMessage::from(m),
-            _ => {
-                return Err(Error::UnexpectedMessageType(
-                    "Expected application message".to_string(),
-                ));
-            }
-        };
-
         let mut group = self.inner.write().await;
-        Ok(group.process_message(provider, protocol_message)?)
+        Ok(group.process_message(provider, message)?)
     }
 
     /// Adds new members to the group.
@@ -321,11 +304,6 @@ impl ZenohMlsGroup {
         group.export_ratchet_tree()
     }
 
-    /// Returns the Zenoh key expression associated with this group.
-    pub fn key_expr(&self) -> &keyexpr {
-        &self.key_expr
-    }
-
     /// Returns the leaf node index for this member in the group.
     pub async fn own_leaf_index(&self) -> LeafNodeIndex {
         let group = self.inner.read().await;
@@ -348,22 +326,11 @@ mod tests {
         let provider = OpenMlsRustCrypto::default();
 
         assert_matches!(
-            ZenohMlsGroup::create(
+            GroupState::create(
                 &provider,
                 &MlsIdentity::new(&provider, b"test_user").unwrap()
             ),
             Ok(_)
         );
-    }
-
-    #[test]
-    fn test_zenoh_mls_group_new() {
-        let provider = OpenMlsRustCrypto::default();
-        let identity = MlsIdentity::new(&provider, b"test_user").unwrap();
-        let mls_group = ZenohMlsGroup::create(&provider, &identity).unwrap();
-        let key_expr: OwnedKeyExpr = "test/key".try_into().unwrap();
-        let group = ZenohMlsGroup::new(key_expr, mls_group).unwrap();
-
-        assert_eq!(group.key_expr().as_str(), "test/key");
     }
 }

@@ -6,7 +6,7 @@
 //! the coordinator, and propagated to the rest of the group through commits.
 
 use crate::error::{Error, Result};
-use crate::membership::put_commit;
+use crate::membership::{decode_protocol_message, put_commit};
 use crate::mls::identity::MlsIdentity;
 use openmls::prelude::tls_codec::Serialize;
 use openmls::prelude::{
@@ -20,7 +20,7 @@ use zenoh::key_expr::OwnedKeyExpr;
 use zenoh::query::Query;
 
 use crate::api::session::MlsSession;
-use crate::mls::group::ZenohMlsGroup;
+use crate::mls::group::GroupState;
 use crate::transport::keyexprs::MlsKeyExpr;
 
 pub(crate) enum MembershipRequest {
@@ -137,7 +137,7 @@ impl MembershipService {
     #[tracing::instrument(skip(session, group), fields(key_expression = %key_expr))]
     async fn handle_membership_query(
         session: &MlsSession,
-        group: &ZenohMlsGroup,
+        group: &GroupState,
         key_expr: &OwnedKeyExpr,
         query: Query,
     ) -> Result<()> {
@@ -177,7 +177,7 @@ impl MembershipService {
     #[tracing::instrument(skip(session, group, query, body), fields(key_expression = %key_expr))]
     async fn handle_join_query(
         session: &MlsSession,
-        group: &ZenohMlsGroup,
+        group: &GroupState,
         key_expr: &OwnedKeyExpr,
         query: Query,
         body: &[u8],
@@ -228,12 +228,24 @@ impl MembershipService {
     #[tracing::instrument(skip(session, group, query, body), fields(key_expression = %key_expr))]
     async fn handle_leave_query(
         session: &MlsSession,
-        group: &ZenohMlsGroup,
+        group: &GroupState,
         key_expr: &OwnedKeyExpr,
         query: Query,
         body: &[u8],
     ) -> Result<()> {
-        let processed_message = match group.process_message(session.provider(), body).await {
+        let protocol_message = match decode_protocol_message(body, "proposal message") {
+            Ok(message) => message,
+            Err(err) => {
+                tracing::warn!(error = %err, "invalid leave request message type");
+                let _ = query.reply_err(err.to_string()).await;
+                return Ok(());
+            }
+        };
+
+        let processed_message = match group
+            .process_message(session.provider(), protocol_message)
+            .await
+        {
             Ok(msg) => msg,
             Err(err) => {
                 tracing::warn!(error = %err, "failed to process leave request");
@@ -312,7 +324,7 @@ impl MembershipService {
     async fn add_to_group(
         provider: &OpenMlsRustCrypto,
         identity: &MlsIdentity,
-        group: &ZenohMlsGroup,
+        group: &GroupState,
         key_package: KeyPackage,
     ) -> Result<(MlsMessageOut, MlsMessageOut)> {
         let (commit, welcome, _group_info) = group

@@ -2,7 +2,8 @@ use crate::{
     error::{Error, Result},
     transport::keyexprs::MlsKeyExpr,
 };
-use openmls::prelude::{MlsMessageOut, tls_codec::Serialize};
+use openmls::prelude::tls_codec::{Deserialize, Serialize};
+use openmls::prelude::{MlsMessageBodyIn, MlsMessageIn, MlsMessageOut, ProtocolMessage};
 use zenoh::{Session, bytes::Encoding, key_expr::OwnedKeyExpr};
 
 pub(crate) mod commit_sync;
@@ -11,6 +12,26 @@ pub(crate) mod join;
 pub(crate) mod leave;
 pub(crate) mod membership_service;
 pub(crate) mod update;
+
+/// Decodes a wire-format MLS message into a [`ProtocolMessage`].
+///
+/// Callers at the transport boundary use this before handing the message to
+/// [`GroupState`](crate::mls::group::GroupState) for processing.
+pub(crate) fn decode_protocol_message(
+    payload: &[u8],
+    expected_message_type: &'static str,
+) -> Result<ProtocolMessage> {
+    match MlsMessageIn::tls_deserialize_exact(payload)
+        .map_err(Error::TlsDeserialization)?
+        .extract()
+    {
+        MlsMessageBodyIn::PrivateMessage(message) => Ok(ProtocolMessage::from(message)),
+        MlsMessageBodyIn::PublicMessage(message) => Ok(ProtocolMessage::from(message)),
+        _ => Err(Error::UnexpectedMessageType(format!(
+            "Expected {expected_message_type}"
+        ))),
+    }
+}
 
 /// Publishes a commit message to the group's commit endpoint.
 #[tracing::instrument(skip(session, commit), fields(key_expression = %key_expr))]

@@ -8,7 +8,7 @@ use zenoh::{key_expr::OwnedKeyExpr, sample::Locality};
 
 use crate::membership::membership_service::MembershipRequest;
 use crate::transport::keyexprs::MlsKeyExpr;
-use crate::{Error, MlsSession, Result, mls::group::ZenohMlsGroup};
+use crate::{Error, MlsSession, Result, mls::group::GroupState};
 use openmls::prelude::tls_codec::Serialize;
 
 pub(crate) enum WelcomeQueryResult {
@@ -27,7 +27,7 @@ pub(crate) enum WelcomeQueryResult {
 ///
 /// # Returns
 ///
-/// The joined `ZenohMlsGroup`.
+/// The joined [`GroupState`].
 ///
 /// # Errors
 ///
@@ -39,7 +39,7 @@ pub(crate) enum WelcomeQueryResult {
 pub(crate) async fn join_group(
     session: &MlsSession,
     key_expr: &OwnedKeyExpr,
-) -> Result<ZenohMlsGroup> {
+) -> Result<GroupState> {
     tracing::debug!("checking if we are already part of the group...");
     if let Some(group) = session.groups().get(key_expr).await {
         return Ok(group);
@@ -139,7 +139,7 @@ pub(crate) async fn query_for_welcome(
 ///
 /// # Returns
 ///
-/// The joined `ZenohMlsGroup`.
+/// The joined [`GroupState`].
 ///
 /// # Errors
 ///
@@ -151,7 +151,7 @@ async fn get_group_from_welcome(
     key_expr: &OwnedKeyExpr,
     welcome: Welcome,
     ratchet_tree: RatchetTreeIn,
-) -> Result<ZenohMlsGroup> {
+) -> Result<GroupState> {
     let staged_welcome = StagedWelcome::new_from_welcome(
         session.provider(),
         &MlsGroupJoinConfig::default(),
@@ -163,7 +163,7 @@ async fn get_group_from_welcome(
         .into_group(session.provider())
         .map_err(Error::GroupFromStagedWelcome)?;
 
-    let group = ZenohMlsGroup::new(key_expr.clone(), mls_group)?;
+    let group = GroupState::new(mls_group)?;
     session
         .groups()
         .insert(key_expr.to_owned(), group.clone())

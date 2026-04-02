@@ -15,7 +15,7 @@ use crate::membership::update::commit_self_update;
 use crate::mls::registry::GroupRegistry;
 use crate::{
     api::publisher::MlsPublisher, api::subscriber::MlsSubscriber, config::MlsConfig,
-    mls::group::ZenohMlsGroup, mls::identity::MlsIdentity,
+    mls::group::GroupState, mls::identity::MlsIdentity,
 };
 use openmls::prelude::tls_codec::Serialize;
 use openmls_rust_crypto::OpenMlsRustCrypto;
@@ -93,7 +93,7 @@ impl MlsSession {
     ///
     /// Returns an error if group creation fails.
     #[tracing::instrument(skip(self))]
-    pub async fn enable_mls(&self, key_expr: &OwnedKeyExpr) -> Result<ZenohMlsGroup> {
+    pub async fn enable_mls(&self, key_expr: &OwnedKeyExpr) -> Result<GroupState> {
         create_group(self, key_expr).await
     }
 
@@ -421,7 +421,7 @@ impl MlsSession {
     }
 
     /// Looks up a local MLS group by key expression.
-    pub(crate) async fn get_group(&self, key_expr: &OwnedKeyExpr) -> Option<ZenohMlsGroup> {
+    pub(crate) async fn get_group(&self, key_expr: &OwnedKeyExpr) -> Option<GroupState> {
         self.groups.get(key_expr).await
     }
 }

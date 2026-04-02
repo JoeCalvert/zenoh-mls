@@ -4,15 +4,15 @@
 //! This module provides the [`CommitSync`] type, which monitors and processes
 //! MLS commits to keep the local group state synchronized.
 
-use openmls::prelude::tls_codec::Deserialize;
-use openmls::prelude::{MlsMessageIn, ProcessedMessageContent, ProtocolMessage, Sender};
+use openmls::prelude::{ProcessedMessageContent, ProtocolMessage, Sender};
 use tokio::task::JoinHandle;
 use zenoh::key_expr::OwnedKeyExpr;
 use zenoh::sample::Sample;
 
 use crate::api::session::MlsSession;
 use crate::error::{Error, Result};
-use crate::mls::group::ZenohMlsGroup;
+use crate::membership::decode_protocol_message;
+use crate::mls::group::GroupState;
 use crate::transport::keyexprs::MlsKeyExpr;
 
 /// Processes MLS commits to maintain group state synchronization.
@@ -97,15 +97,11 @@ impl CommitSync {
     async fn process_commit(
         session: &MlsSession,
         key_expr: &OwnedKeyExpr,
-        group: &ZenohMlsGroup,
+        group: &GroupState,
         sample: Sample,
     ) -> Result<()> {
         let payload = sample.payload().to_bytes();
-        let mls_message =
-            MlsMessageIn::tls_deserialize_exact(&payload).map_err(Error::TlsDeserialization)?;
-        let protocol_message = mls_message
-            .try_into_protocol_message()
-            .map_err(Error::ProtocolMessage)?;
+        let protocol_message = decode_protocol_message(&payload, "commit message")?;
 
         let own_leaf_index = group.own_leaf_index().await;
         if let ProtocolMessage::PublicMessage(ref public_message) = protocol_message
@@ -115,7 +111,9 @@ impl CommitSync {
             return Ok(());
         }
 
-        let processed_message = group.process_message(session.provider(), &payload).await?;
+        let processed_message = group
+            .process_message(session.provider(), protocol_message)
+            .await?;
 
         match processed_message.into_content() {
             ProcessedMessageContent::StagedCommitMessage(commit) => {

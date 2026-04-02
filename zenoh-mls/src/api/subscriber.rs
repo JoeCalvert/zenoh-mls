@@ -11,7 +11,8 @@ use zenoh::{handlers::fifo, key_expr::OwnedKeyExpr, pubsub::Subscriber, sample::
 
 use crate::api::session::MlsSession;
 use crate::error::{Error, Result};
-use crate::mls::group::ZenohMlsGroup;
+use crate::membership::decode_protocol_message;
+use crate::mls::group::GroupState;
 
 /// An encrypted subscriber for an MLS group.
 ///
@@ -22,7 +23,7 @@ pub struct MlsSubscriber {
     inner: Subscriber<fifo::FifoChannelHandler<Sample>>,
     session: MlsSession,
     key_expr: OwnedKeyExpr,
-    group: ZenohMlsGroup,
+    group: GroupState,
     provider: Arc<OpenMlsRustCrypto>,
 }
 
@@ -38,7 +39,7 @@ impl MlsSubscriber {
         inner: Subscriber<fifo::FifoChannelHandler<Sample>>,
         session: MlsSession,
         key_expr: OwnedKeyExpr,
-        group: ZenohMlsGroup,
+        group: GroupState,
         provider: Arc<OpenMlsRustCrypto>,
     ) -> Self {
         Self {
@@ -54,8 +55,9 @@ impl MlsSubscriber {
     ///
     /// This method:
     /// 1. Waits for the next Zenoh sample
-    /// 2. Processes the encrypted MLS message
-    /// 3. Returns the decrypted message content
+    /// 2. Decodes the received bytes into an MLS protocol message
+    /// 3. Processes the decoded MLS message
+    /// 4. Returns the decrypted message content
     ///
     /// # Returns
     ///
@@ -89,7 +91,10 @@ impl MlsSubscriber {
 
         let processed_message = self
             .group
-            .process_message(&self.provider, &ciphertext)
+            .process_message(
+                &self.provider,
+                decode_protocol_message(&ciphertext, "application message")?,
+            )
             .await?;
 
         let content = processed_message.into_content();

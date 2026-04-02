@@ -37,9 +37,6 @@ async fn test_basic_pubsub_with_joining_subscribers() {
         .await
         .unwrap();
 
-    // Give Zenoh time to discover peers
-    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-
     publisher.put(b"message1").await.unwrap();
 
     let content1 = subscriber1.recv_async().await.unwrap();
@@ -62,9 +59,6 @@ async fn test_basic_pubsub_with_joining_subscribers() {
         .await
         .unwrap();
 
-    // Give Zenoh time to discover peers and for subscriber2 to join the group
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-
     publisher.put(b"message2").await.unwrap();
 
     let content2_sub1 = subscriber1.recv_async().await.unwrap();
@@ -82,10 +76,16 @@ async fn test_basic_pubsub_with_joining_subscribers() {
     assert_eq!(&plaintext2_sub2[..], b"message2");
 
     subscriber1.undeclare().await.unwrap();
+    
+    // Give the leave request time to be processed and the resulting commit to
+    // be synchronized.
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    
+    subscriber2_session.update_own_key_package(&key_expr).await.unwrap();
 
     // Give the leave request time to be processed and the resulting commit to
-    // be synchronized before sending another application message.
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    // be synchronized.
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
 
     publisher.put(b"message3").await.unwrap();
 

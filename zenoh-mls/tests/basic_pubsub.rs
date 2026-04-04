@@ -1,6 +1,8 @@
+use std::{collections::HashMap, sync::Arc};
+
 use zenoh::config::Config;
 use zenoh::key_expr::OwnedKeyExpr;
-use zenoh_mls::{MlsConfig, MlsSession};
+use zenoh_mls::{AllowListAuthenticationService, MlsConfig, MlsSession};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn test_basic_pubsub_with_joining_subscribers() {
@@ -8,6 +10,14 @@ async fn test_basic_pubsub_with_joining_subscribers() {
     let publisher_identity = b"publisher";
     let subscriber1_identity = b"subscriber1";
     let subscriber2_identity = b"subscriber2";
+    let auth_service = Arc::new(AllowListAuthenticationService::new(HashMap::from([(
+        key_expr.clone(),
+        vec![
+            publisher_identity.to_vec(),
+            subscriber1_identity.to_vec(),
+            subscriber2_identity.to_vec(),
+        ],
+    )])));
 
     let publisher_session = MlsSession::open(MlsConfig {
         zenoh_config: Config::default(),
@@ -19,7 +29,7 @@ async fn test_basic_pubsub_with_joining_subscribers() {
     publisher_session.enable_mls(&key_expr).await.unwrap();
 
     let publisher = publisher_session
-        .declare_publisher(&key_expr)
+        .declare_publisher(&key_expr, publisher_identity.to_vec(), auth_service.clone())
         .await
         .unwrap();
 
@@ -31,7 +41,11 @@ async fn test_basic_pubsub_with_joining_subscribers() {
     .unwrap();
 
     let subscriber1 = subscriber1_session
-        .declare_subscriber(&key_expr)
+        .declare_subscriber(
+            &key_expr,
+            subscriber1_identity.to_vec(),
+            auth_service.clone(),
+        )
         .await
         .unwrap();
 
@@ -52,9 +66,13 @@ async fn test_basic_pubsub_with_joining_subscribers() {
     .unwrap();
 
     let subscriber2 = subscriber2_session
-        .declare_subscriber(&key_expr)
+        .declare_subscriber(&key_expr, subscriber2_identity.to_vec(), auth_service)
         .await
         .unwrap();
+
+    // Give the add commit for subscriber2 time to be synchronized before the
+    // next application message is sent.
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
 
     publisher.put(b"message2").await.unwrap();
 

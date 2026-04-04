@@ -1,11 +1,15 @@
-use std::io::{self, BufRead, Write};
+use std::{
+    collections::HashMap,
+    io::{self, BufRead, Write},
+    sync::Arc,
+};
 
 use tokio::sync::mpsc;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::Directive;
 use zenoh::config::Config;
 use zenoh::key_expr::{KeyExpr, OwnedKeyExpr};
-use zenoh_mls::{MlsConfig, MlsSession};
+use zenoh_mls::{AllowListAuthenticationService, AuthenticationService, MlsConfig, MlsSession};
 
 pub fn init_tracing() {
     // Disable admin logs to ignore noisy errors on leave
@@ -26,24 +30,51 @@ pub fn prompt_user(prompt: &str) -> String {
     input.trim().to_string()
 }
 
-pub fn prompt_key_expr(prompt: &str) -> OwnedKeyExpr {
+pub fn prompt_key_expr_with_default(prompt: &str, default: &str) -> OwnedKeyExpr {
     let key_expr_str = prompt_user(prompt);
-    KeyExpr::new(&key_expr_str)
+    let key_expr = if key_expr_str.is_empty() {
+        default.to_string()
+    } else {
+        key_expr_str
+    };
+
+    KeyExpr::new(&key_expr)
         .expect("Invalid key expression")
         .into_owned()
         .into()
 }
 
-pub async fn open_session(identity_prompt: &str) -> MlsSession {
+pub async fn open_session(identity_prompt: &str) -> (MlsSession, Vec<u8>) {
     let identity = prompt_user(identity_prompt);
+    let identity_bytes = identity.into_bytes();
     let mls_config = MlsConfig {
         zenoh_config: Config::default(),
-        mls_identity: identity.into_bytes(),
+        mls_identity: identity_bytes.clone(),
     };
 
-    MlsSession::open(mls_config)
+    let session = MlsSession::open(mls_config)
         .await
-        .expect("Failed to open MLS session")
+        .expect("Failed to open MLS session");
+
+    (session, identity_bytes)
+}
+
+pub fn build_auth_service() -> Arc<dyn AuthenticationService> {
+    // let auth_service = Arc::new(zenoh_mls::AllowAllAuthenticationService);
+
+    let key_expr: OwnedKeyExpr = "test".parse().expect("Invalid default key expression");
+    let mut auth_service = AllowListAuthenticationService::new(HashMap::new());
+    auth_service.insert(
+        key_expr,
+        vec![
+            b"alice".to_vec(),
+            b"bob".to_vec(),
+            b"carl".to_vec(),
+            b"dan".to_vec(),
+        ],
+    );
+
+    Arc::new(auth_service)
 }
 
 #[allow(dead_code)]

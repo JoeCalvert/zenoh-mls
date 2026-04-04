@@ -6,7 +6,7 @@ use openmls::{
 };
 use zenoh::{key_expr::OwnedKeyExpr, sample::Locality};
 
-use crate::membership::membership_service::MembershipRequest;
+use crate::membership::membership_service::{JoinRequest, JoinResponse, MembershipRequest};
 use crate::transport::keyexprs::MlsKeyExpr;
 use crate::{Error, MlsSession, Result, mls::group::GroupState};
 use openmls::prelude::tls_codec::Serialize;
@@ -39,6 +39,7 @@ pub(crate) enum WelcomeQueryResult {
 pub(crate) async fn join_group(
     session: &MlsSession,
     key_expr: &OwnedKeyExpr,
+    auth_data: &[u8],
 ) -> Result<GroupState> {
     tracing::debug!("checking if we are already part of the group...");
     if let Some(group) = session.get_group(key_expr).await {
@@ -46,7 +47,7 @@ pub(crate) async fn join_group(
     }
 
     tracing::debug!("trying to join group");
-    match query_for_welcome(session, key_expr, Duration::from_secs(1)).await? {
+    match query_for_welcome(session, key_expr, auth_data, Duration::from_secs(1)).await? {
         WelcomeQueryResult::Welcome(welcome, ratchet_tree) => {
             get_group_from_welcome(session, key_expr, welcome, ratchet_tree).await
         }
@@ -59,9 +60,10 @@ pub(crate) async fn join_group(
 
 /// Query the group's membership endpoint in order to get a Welcome.
 ///
-/// Sends a serialized [`MembershipRequest::Join`] to
-/// `{key_expr}/mls/membership`. If a coordinator is listening for the key
-/// expression, it should return the corresponding Welcome.
+/// Sends a serialized [`MembershipRequest::Join`] containing the local
+/// `KeyPackage` and application auth payload to `{key_expr}/mls/membership`.
+/// If a coordinator is listening for the key expression and authorizes the
+/// request, it returns the corresponding Welcome.
 ///
 /// # Arguments
 ///
@@ -77,6 +79,7 @@ pub(crate) async fn join_group(
 pub(crate) async fn query_for_welcome(
     session: &MlsSession,
     key_expr: &OwnedKeyExpr,
+    auth_data: &[u8],
     timeout_duration: Duration,
 ) -> Result<WelcomeQueryResult> {
     let mls_keyexpr = MlsKeyExpr::new(key_expr);
@@ -85,7 +88,11 @@ pub(crate) async fn query_for_welcome(
         .key_package()
         .tls_serialize_detached()
         .map_err(Error::TlsSerialization)?;
-    let payload = MembershipRequest::Join(key_package_bytes).encode();
+    let payload = MembershipRequest::Join(JoinRequest {
+        key_package: key_package_bytes,
+        auth_data: auth_data.to_vec(),
+    })
+    .encode();
 
     tracing::debug!("sending query with KeyPackage to mls/membership");
     let replies = session
@@ -101,25 +108,41 @@ pub(crate) async fn query_for_welcome(
         match reply.result() {
             Ok(sample) => {
                 let payload = sample.payload().to_bytes();
+                let join_response = JoinResponse::decode(&payload)?;
 
-                let (mls_message, ratchet_tree): (MlsMessageIn, RatchetTreeIn) =
-                    <(MlsMessageIn, RatchetTreeIn)>::tls_deserialize_exact_bytes(&payload)
-                        .map_err(Error::TlsDeserialization)?;
+                match join_response {
+                    JoinResponse::Welcome(payload) => {
+                        let (mls_message, ratchet_tree): (MlsMessageIn, RatchetTreeIn) =
+                            <(MlsMessageIn, RatchetTreeIn)>::tls_deserialize_exact_bytes(&payload)
+                                .map_err(Error::TlsDeserialization)?;
 
-                let welcome = match mls_message.extract() {
-                    MlsMessageBodyIn::Welcome(welcome) => welcome,
-                    _ => {
-                        return Err(Error::UnexpectedMessageType("Expected Welcome".to_string()));
+                        let welcome = match mls_message.extract() {
+                            MlsMessageBodyIn::Welcome(welcome) => welcome,
+                            _ => {
+                                return Err(Error::UnexpectedMessageType(
+                                    "Expected Welcome".to_string(),
+                                ));
+                            }
+                        };
+
+                        return Ok(WelcomeQueryResult::Welcome(welcome, ratchet_tree));
                     }
-                };
-
-                return Ok(WelcomeQueryResult::Welcome(welcome, ratchet_tree));
+                    JoinResponse::Denied(reason) => {
+                        return Err(Error::AuthorizationDenied(reason));
+                    }
+                }
             }
             Err(err) => {
-                return Err(Error::UnexpectedMessageType(format!(
-                    "Join query failed: {}",
-                    err
-                )));
+                let error_payload = err.payload().to_bytes();
+                let error_message = String::from_utf8_lossy(&error_payload);
+                let error_message = error_message.trim();
+                let message = if error_message.is_empty() {
+                    format!("Join query failed: {}", err)
+                } else {
+                    format!("Join query failed: {}", error_message)
+                };
+
+                return Err(Error::UnexpectedMessageType(message));
             }
         }
     }

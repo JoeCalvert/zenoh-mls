@@ -72,6 +72,9 @@ pub enum Error {
     #[error("Group not found: {0}")]
     GroupNotFound(String),
 
+    #[error("Authorization denied: {0}")]
+    AuthorizationDenied(String),
+
     #[error("Unexpected MLS message type: {0}")]
     UnexpectedMessageType(String),
 

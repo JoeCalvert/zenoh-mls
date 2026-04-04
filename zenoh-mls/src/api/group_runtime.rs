@@ -1,12 +1,15 @@
 //! Per-group runtime state owned by an [`MlsSession`](crate::MlsSession).
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use tokio::sync::Mutex;
 use zenoh::key_expr::OwnedKeyExpr;
 
 use crate::{
-    MlsSession,
+    AuthenticationService, MlsSession,
     error::Result,
     membership::{
         commit_sync::CommitSync, leave::request_leave, membership_service::MembershipService,
@@ -90,10 +93,20 @@ impl GroupRuntime {
     }
 
     /// Starts the membership service if it is not already running.
-    pub(crate) async fn spawn_membership_service(&self, session: &MlsSession) -> Result<()> {
+    ///
+    /// The supplied authentication service is forwarded to the per-group
+    /// membership worker and used to authorize incoming join requests.
+    pub(crate) async fn spawn_membership_service(
+        &self,
+        session: &MlsSession,
+        authentication_service: Arc<dyn AuthenticationService>,
+    ) -> Result<()> {
         let mut worker = self.membership_service.lock().await;
         if worker.is_none() {
-            *worker = Some(MembershipService::spawn(session.clone(), &self.key_expr).await?);
+            *worker = Some(
+                MembershipService::spawn(session.clone(), &self.key_expr, authentication_service)
+                    .await?,
+            );
         }
         Ok(())
     }

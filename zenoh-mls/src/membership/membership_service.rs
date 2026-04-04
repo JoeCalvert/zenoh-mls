@@ -5,9 +5,12 @@
 //! received on `{key_expr}/mls/membership`, translated into MLS operations by
 //! the coordinator, and propagated to the rest of the group through commits.
 
+use std::{convert::TryInto, sync::Arc};
+
 use crate::error::{Error, Result};
 use crate::membership::{decode_protocol_message, put_commit};
 use crate::mls::identity::MlsIdentity;
+use crate::{AuthenticationService, JoinContext};
 use openmls::prelude::tls_codec::Serialize;
 use openmls::prelude::{
     DeserializeBytes, KeyPackage, KeyPackageIn, LeafNodeIndex, MlsMessageOut,
@@ -15,6 +18,7 @@ use openmls::prelude::{
 };
 use openmls_rust_crypto::OpenMlsRustCrypto;
 use openmls_traits::OpenMlsProvider;
+use sha2::{Digest, Sha256};
 use tokio::task::JoinHandle;
 use zenoh::key_expr::OwnedKeyExpr;
 use zenoh::query::Query;
@@ -23,21 +27,90 @@ use crate::api::session::MlsSession;
 use crate::mls::group::GroupState;
 use crate::transport::keyexprs::MlsKeyExpr;
 
+pub(crate) struct JoinRequest {
+    pub key_package: Vec<u8>,
+    pub auth_data: Vec<u8>,
+}
+
+impl JoinRequest {
+    fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(8 + self.key_package.len() + self.auth_data.len());
+
+        out.extend_from_slice(&(self.key_package.len() as u32).to_be_bytes());
+        out.extend_from_slice(&self.key_package);
+        out.extend_from_slice(&(self.auth_data.len() as u32).to_be_bytes());
+        out.extend_from_slice(&self.auth_data);
+
+        out
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self> {
+        let (key_package, rest) = decode_len_prefixed(bytes)?;
+        let (auth_data, rest) = decode_len_prefixed(rest)?;
+
+        if !rest.is_empty() {
+            return Err(Error::UnexpectedMessageType(
+                "trailing bytes in join request".to_string(),
+            ));
+        }
+
+        Ok(Self {
+            key_package: key_package.to_vec(),
+            auth_data: auth_data.to_vec(),
+        })
+    }
+}
+
+pub(crate) enum JoinResponse {
+    Welcome(Vec<u8>),
+    Denied(String),
+}
+
+impl JoinResponse {
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        let (tag, body) = match self {
+            Self::Welcome(body) => (b'W', body.clone()),
+            Self::Denied(reason) => (b'D', reason.as_bytes().to_vec()),
+        };
+
+        let mut out = Vec::with_capacity(1 + body.len());
+        out.push(tag);
+        out.extend_from_slice(&body);
+        out
+    }
+
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self> {
+        let Some((tag, body)) = bytes.split_first() else {
+            return Err(Error::UnexpectedMessageType(
+                "empty join response payload".to_string(),
+            ));
+        };
+
+        match tag {
+            b'W' => Ok(Self::Welcome(body.to_vec())),
+            b'D' => Ok(Self::Denied(String::from_utf8_lossy(body).into_owned())),
+            _ => Err(Error::UnexpectedMessageType(
+                "unknown join response".to_string(),
+            )),
+        }
+    }
+}
+
 pub(crate) enum MembershipRequest {
-    Join(Vec<u8>),
+    Join(JoinRequest),
     Leave(Vec<u8>),
 }
 
 impl MembershipRequest {
     pub(crate) fn encode(&self) -> Vec<u8> {
         let (tag, body) = match self {
-            Self::Join(body) => (b'J', body),
-            Self::Leave(body) => (b'L', body),
+            Self::Join(join) => (b'J', join.encode()),
+            Self::Leave(body) => (b'L', body.clone()),
         };
 
         let mut out = Vec::with_capacity(1 + body.len());
         out.push(tag);
-        out.extend_from_slice(body);
+        out.extend_from_slice(&body);
         out
     }
 
@@ -49,7 +122,7 @@ impl MembershipRequest {
         };
 
         match tag {
-            b'J' => Ok(Self::Join(body.to_vec())),
+            b'J' => Ok(Self::Join(JoinRequest::decode(body)?)),
             b'L' => Ok(Self::Leave(body.to_vec())),
             _ => Err(Error::UnexpectedMessageType(
                 "unknown membership request".to_string(),
@@ -63,8 +136,9 @@ impl MembershipRequest {
 /// The `MembershipService` monitors a group's membership queryable and reacts
 /// to serialized [`MembershipRequest`] values:
 ///
-/// 1. `Join` requests add the new member, publish the resulting commit, and
-///    return the welcome message in the query reply.
+/// 1. `Join` requests decode the join payload, authorize it through the
+///    configured [`AuthenticationService`], add the new member, publish the
+///    resulting commit, and return the welcome message in the query reply.
 /// 2. `Leave` requests authenticate the leaving member, create a coordinator
 ///    remove commit for that member, publish the commit, and reply with an ack.
 ///
@@ -73,7 +147,8 @@ impl MembershipRequest {
 /// distributed (multiple services with consensus).
 pub(crate) struct MembershipService {
     /// Handle for the spawned membership task.
-    pub task_handle: JoinHandle<()>,
+    task_handle: JoinHandle<()>,
+    _authentication_service: Arc<dyn AuthenticationService>,
 }
 
 // MembershipService acts as a distribution service, and
@@ -85,6 +160,7 @@ impl MembershipService {
     /// The service will:
     /// - Declare a membership queryable at `{key_expr}/mls/membership`
     /// - Process join and leave requests
+    /// - Authorize join requests with the supplied authentication service
     /// - Publish the resulting commits and welcome messages
     ///
     /// # Arguments
@@ -97,8 +173,12 @@ impl MembershipService {
     /// Returns an error if:
     /// - The group is not found in the session
     /// - Queryable declaration fails
-    #[tracing::instrument(skip(session), fields(key_expression = %key_expr))]
-    pub async fn spawn(session: MlsSession, key_expr: &OwnedKeyExpr) -> Result<Self> {
+    #[tracing::instrument(skip(session, authentication_service), fields(key_expression = %key_expr))]
+    pub async fn spawn(
+        session: MlsSession,
+        key_expr: &OwnedKeyExpr,
+        authentication_service: Arc<dyn AuthenticationService>,
+    ) -> Result<Self> {
         tracing::debug!("spawning membership service...");
         let group = session
             .get_group(key_expr)
@@ -118,27 +198,38 @@ impl MembershipService {
         let session = session.clone();
         let group = group.clone();
         let key_expr = key_expr.to_owned();
+        let auth_service = authentication_service.clone();
 
         let task_handle = tokio::spawn(async move {
             while let Ok(query) = queryable.recv_async().await {
-                if let Err(err) =
-                    Self::handle_membership_query(&session, &group, &key_expr, query).await
+                if let Err(err) = Self::handle_membership_query(
+                    &session,
+                    &group,
+                    &key_expr,
+                    auth_service.as_ref(),
+                    query,
+                )
+                .await
                 {
                     tracing::error!(key_expression = %key_expr, error = %err, "membership request failed");
                 }
             }
         });
 
-        Ok(Self { task_handle })
+        Ok(Self {
+            task_handle,
+            _authentication_service: authentication_service,
+        })
     }
 
     /// Decodes a membership request and dispatches it to the specialized
     /// join or leave handler.
-    #[tracing::instrument(skip(session, group), fields(key_expression = %key_expr))]
+    #[tracing::instrument(skip(session, group, authentication_service, query), fields(key_expression = %key_expr))]
     async fn handle_membership_query(
         session: &MlsSession,
         group: &GroupState,
         key_expr: &OwnedKeyExpr,
+        authentication_service: &dyn AuthenticationService,
         query: Query,
     ) -> Result<()> {
         let payload = match query.payload() {
@@ -160,9 +251,17 @@ impl MembershipService {
         };
 
         match request {
-            MembershipRequest::Join(body) => {
+            MembershipRequest::Join(join_request) => {
                 tracing::debug!("received join query");
-                Self::handle_join_query(session, group, key_expr, query, &body).await
+                Self::handle_join_query(
+                    session,
+                    group,
+                    key_expr,
+                    authentication_service,
+                    query,
+                    join_request,
+                )
+                .await
             }
             MembershipRequest::Leave(body) => {
                 tracing::debug!("received leave query");
@@ -172,26 +271,45 @@ impl MembershipService {
     }
 
     /// Handles a join request by validating the supplied key package,
-    /// updating the local group, publishing the resulting commit, and replying
-    /// with the welcome message.
-    #[tracing::instrument(skip(session, group, query, body), fields(key_expression = %key_expr))]
+    /// authorizing the join context, updating the local group, publishing the
+    /// resulting commit, and replying with the welcome message.
+    #[tracing::instrument(skip(session, group, authentication_service, query, join_request), fields(key_expression = %key_expr))]
     async fn handle_join_query(
         session: &MlsSession,
         group: &GroupState,
         key_expr: &OwnedKeyExpr,
+        authentication_service: &dyn AuthenticationService,
         query: Query,
-        body: &[u8],
+        join_request: JoinRequest,
     ) -> Result<()> {
         let mls_keyexpr = MlsKeyExpr::new(key_expr);
 
-        let keypackage = match Self::deserialize_key_package(session.provider(), body) {
-            Ok(kp) => kp,
-            Err(err) => {
-                tracing::warn!(error = %err, "invalid key package in join request");
-                let _ = query.reply_err(err.to_string()).await;
-                return Ok(());
-            }
-        };
+        let keypackage =
+            match Self::deserialize_key_package(session.provider(), &join_request.key_package) {
+                Ok(kp) => kp,
+                Err(err) => {
+                    tracing::warn!(error = %err, "invalid key package in join request");
+                    let _ = query.reply_err(err.to_string()).await;
+                    return Ok(());
+                }
+            };
+
+        let join_context = build_join_context(
+            key_expr,
+            &keypackage,
+            &join_request.key_package,
+            &join_request.auth_data,
+        );
+
+        if let Err(err) = authentication_service
+            .authenticate_join(&join_context)
+            .await
+        {
+            tracing::warn!(error = %err, "join authorization failed");
+            let response = JoinResponse::Denied(err.to_string()).encode();
+            let _ = query.reply(mls_keyexpr.membership()?, response).await;
+            return Ok(());
+        }
 
         let (commit, welcome) =
             match Self::add_to_group(session.provider(), session.identity(), group, keypackage)
@@ -213,11 +331,10 @@ impl MembershipService {
         let response_bytes = join_response
             .tls_serialize_detached()
             .map_err(Error::TlsSerialization)?;
+        let response = JoinResponse::Welcome(response_bytes).encode();
 
         tracing::debug!("replying to join request with welcome and ratchet tree...");
-        query
-            .reply(mls_keyexpr.membership()?, response_bytes)
-            .await?;
+        query.reply(mls_keyexpr.membership()?, response).await?;
 
         Ok(())
     }
@@ -380,5 +497,44 @@ impl MembershipService {
 
     pub(crate) fn abort(self) {
         self.task_handle.abort();
+    }
+}
+
+fn decode_len_prefixed(bytes: &[u8]) -> Result<(&[u8], &[u8])> {
+    if bytes.len() < 4 {
+        return Err(Error::UnexpectedMessageType(
+            "truncated length prefixed field".to_string(),
+        ));
+    }
+
+    let len = u32::from_be_bytes(bytes[0..4].try_into().unwrap()) as usize;
+    let body = &bytes[4..];
+
+    if body.len() < len {
+        return Err(Error::UnexpectedMessageType(
+            "truncated length-pefixed payload".to_string(),
+        ));
+    }
+
+    Ok(body.split_at(len))
+}
+
+fn build_join_context(
+    key_expr: &OwnedKeyExpr,
+    key_package: &KeyPackage,
+    key_package_bytes: &[u8],
+    auth_data: &[u8],
+) -> JoinContext {
+    let leaf_node = key_package.leaf_node();
+    let credential = leaf_node.credential();
+
+    let key_package_hash: [u8; 32] = Sha256::digest(key_package_bytes).into();
+
+    JoinContext {
+        key_expr: key_expr.clone(),
+        credential_identity: credential.serialized_content().to_vec(),
+        signature_key: leaf_node.signature_key().as_slice().to_vec(),
+        key_package_hash,
+        auth_data: auth_data.to_vec(),
     }
 }

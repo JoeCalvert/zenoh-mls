@@ -12,8 +12,8 @@ use crate::membership::join::join_group;
 use crate::membership::membership_service::MembershipService;
 use crate::membership::update::commit_self_update;
 use crate::{
-    api::publisher::MlsPublisher, api::subscriber::MlsSubscriber, config::MlsConfig,
-    mls::group::GroupState, mls::identity::MlsIdentity,
+    AuthenticationService, api::publisher::MlsPublisher, api::subscriber::MlsSubscriber,
+    config::MlsConfig, mls::group::GroupState, mls::identity::MlsIdentity,
 };
 use openmls::prelude::tls_codec::Serialize;
 use openmls_rust_crypto::OpenMlsRustCrypto;
@@ -111,6 +111,10 @@ impl MlsSession {
     /// # Arguments
     ///
     /// * `key_expr` - The key expression to publish to
+    /// * `auth_data` - Opaque authentication payload sent if this call needs
+    ///   to join an existing remote group
+    /// * `authentication_service` - Authorization backend used if this local
+    ///   runtime starts a membership service for `key_expr`
     ///
     /// # Returns
     ///
@@ -123,13 +127,17 @@ impl MlsSession {
     /// - No existing group is available for `key_expr`
     /// - Commit synchronizer spawning fails
     /// - Zenoh publisher declaration fails
-    #[tracing::instrument(skip(self))]
+    #[tracing::instrument(skip(self, authentication_service))]
     pub async fn declare_publisher<'a>(
         &'a self,
         key_expr: &'a OwnedKeyExpr,
+        auth_data: Vec<u8>,
+        authentication_service: Arc<dyn AuthenticationService>,
     ) -> Result<MlsPublisher<'a>> {
-        let runtime = self.join_group(key_expr).await?;
-        runtime.spawn_membership_service(self).await?;
+        let runtime = self.join_group(key_expr, &auth_data).await?;
+        runtime
+            .spawn_membership_service(self, authentication_service)
+            .await?;
         runtime.spawn_commit_sync(self).await?;
 
         tracing::debug!(key_expression=%key_expr, "declaring publisher");
@@ -147,6 +155,10 @@ impl MlsSession {
     /// # Arguments
     ///
     /// * `key_expr` - The key expression to subscribe to
+    /// * `auth_data` - Opaque authentication payload sent if this call needs
+    ///   to join an existing remote group
+    /// * `authentication_service` - Authorization backend used if this local
+    ///   runtime starts a membership service for `key_expr`
     ///
     /// # Returns
     ///
@@ -159,10 +171,17 @@ impl MlsSession {
     /// - No existing group is available for `key_expr`
     /// - Commit synchronizer spawning fails
     /// - Zenoh subscriber declaration fails
-    #[tracing::instrument(skip(self))]
-    pub async fn declare_subscriber(&self, key_expr: &OwnedKeyExpr) -> Result<MlsSubscriber> {
-        let runtime = self.join_group(key_expr).await?;
-        runtime.spawn_membership_service(self).await?;
+    #[tracing::instrument(skip(self, authentication_service))]
+    pub async fn declare_subscriber(
+        &self,
+        key_expr: &OwnedKeyExpr,
+        auth_data: Vec<u8>,
+        authentication_service: Arc<dyn AuthenticationService>,
+    ) -> Result<MlsSubscriber> {
+        let runtime = self.join_group(key_expr, &auth_data).await?;
+        runtime
+            .spawn_membership_service(self, authentication_service)
+            .await?;
         runtime.spawn_commit_sync(self).await?;
 
         tracing::debug!(key_expression=%key_expr, "declaring subscriber");
@@ -327,13 +346,17 @@ impl MlsSession {
     }
 
     /// Returns an existing runtime for `key_expr` or joins the remote group.
-    async fn join_group(&self, key_expr: &OwnedKeyExpr) -> Result<Arc<GroupRuntime>> {
+    async fn join_group(
+        &self,
+        key_expr: &OwnedKeyExpr,
+        auth_data: &[u8],
+    ) -> Result<Arc<GroupRuntime>> {
         if let Some(runtime) = self.get_runtime(key_expr).await {
             return Ok(runtime);
         }
 
         tracing::debug!(key_expression = %key_expr, "joining group");
-        let group = join_group(self, key_expr).await?;
+        let group = join_group(self, key_expr, auth_data).await?;
         Ok(self.insert_runtime(key_expr, group).await)
     }
 

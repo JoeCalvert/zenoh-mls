@@ -11,6 +11,7 @@
 use openmls::prelude::Ciphersuite;
 
 mod api;
+mod auth;
 mod config;
 mod error;
 mod membership;
@@ -29,3 +30,7 @@ pub use error::{Error, Result};
 pub use api::publisher::MlsPublisher;
 pub use api::session::MlsSession;
 pub use api::subscriber::MlsSubscriber;
+pub use auth::{
+    AllowAllAuthenticationService, AllowListAuthenticationService, AuthenticationService,
+    JoinContext,
+};

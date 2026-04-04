@@ -11,7 +11,10 @@
 mod util;
 
 use openmls::prelude::ProcessedMessageContent;
-use util::{init_tracing, open_session, prompt_key_expr, spawn_stdin_commands};
+use util::{
+    build_auth_service, init_tracing, open_session, prompt_key_expr_with_default,
+    spawn_stdin_commands,
+};
 use zenoh::key_expr::OwnedKeyExpr;
 
 #[tokio::main]
@@ -20,12 +23,14 @@ async fn main() {
     println!("Zenoh-MLS Sub Example");
     println!("=====================\n");
 
-    let key_expr: OwnedKeyExpr = prompt_key_expr("Enter key expression to subscribe to: ");
-    let session = open_session("Enter your identity (e.g., 'bob'): ").await;
+    let key_expr: OwnedKeyExpr =
+        prompt_key_expr_with_default("Enter key expression to subscribe to [test]: ", "test");
+    let (session, auth_data) = open_session("Enter your identity (e.g., 'bob'): ").await;
+    let authentication_service = build_auth_service();
 
     // Declare subscriber
     let subscriber = session
-        .declare_subscriber(&key_expr)
+        .declare_subscriber(&key_expr, auth_data, authentication_service)
         .await
         .expect("Failed to declare subscriber");
 

@@ -13,6 +13,7 @@ mod util;
 use std::io::{self, BufRead, Write};
 use util::{build_auth_service, init_tracing, open_session, prompt_key_expr_with_default};
 use zenoh::key_expr::OwnedKeyExpr;
+use zenoh_mls::MembershipServiceStatus;
 
 #[tokio::main]
 async fn main() {
@@ -27,13 +28,16 @@ async fn main() {
 
     // enable MLS in the group
     session
-        .enable_mls(&key_expr)
+        .enable_mls(
+            &key_expr,
+            MembershipServiceStatus::Enabled(authentication_service.clone()),
+        )
         .await
         .expect("Failed to create MLS group");
 
     // Declare publisher
     let publisher = session
-        .declare_publisher(&key_expr, auth_data, authentication_service)
+        .declare_publisher(&key_expr, auth_data)
         .await
         .expect("Failed to declare publisher");
 

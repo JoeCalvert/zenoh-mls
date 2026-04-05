@@ -72,6 +72,9 @@ pub enum Error {
     #[error("Group not found: {0}")]
     GroupNotFound(String),
 
+    #[error("Invalid configuration: {0}")]
+    InvalidConfiguration(String),
+
     #[error("Authorization denied: {0}")]
     AuthorizationDenied(String),
 

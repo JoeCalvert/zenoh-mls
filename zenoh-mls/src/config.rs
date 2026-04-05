@@ -16,8 +16,6 @@ pub struct ZenohMlsConfig {
     pub ciphersuite: ConfigCiphersuite,
     // Time in milis to wait for a reply when querying to join an MLS group.
     pub join_query_timeout: u16,
-    // Whether this session will be running the membership service or not.
-    pub membership_service: bool,
 }
 
 #[allow(non_camel_case_types)]
@@ -52,8 +50,7 @@ impl Default for ZenohMlsConfig {
             zenoh_config: Config::default(),
             mls_identity: Vec::new(),
             ciphersuite: ConfigCiphersuite::default(),
-            join_query_timeout: 1000,
-            membership_service: false,
+            join_query_timeout: 2000,
         }
     }
 }

@@ -1,8 +1,9 @@
 use std::{collections::HashMap, sync::Arc};
 
-use zenoh::config::Config;
 use zenoh::key_expr::OwnedKeyExpr;
-use zenoh_mls::{AllowListAuthenticationService, MlsSession, ZenohMlsConfig};
+use zenoh_mls::{
+    AllowListAuthenticationService, MembershipServiceStatus, MlsSession, ZenohMlsConfig,
+};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn test_basic_pubsub_with_joining_subscribers() {
@@ -21,33 +22,33 @@ async fn test_basic_pubsub_with_joining_subscribers() {
 
     let publisher_session = MlsSession::open(ZenohMlsConfig {
         mls_identity: publisher_identity.to_vec(),
-        membership_service: true,
         ..Default::default()
     })
     .await
     .unwrap();
 
-    publisher_session.enable_mls(&key_expr).await.unwrap();
+    publisher_session
+        .enable_mls(
+            &key_expr,
+            MembershipServiceStatus::Enabled(auth_service.clone()),
+        )
+        .await
+        .unwrap();
 
     let publisher = publisher_session
-        .declare_publisher(&key_expr, publisher_identity.to_vec(), auth_service.clone())
+        .declare_publisher(&key_expr, publisher_identity.to_vec())
         .await
         .unwrap();
 
     let subscriber1_session = MlsSession::open(ZenohMlsConfig {
         mls_identity: subscriber1_identity.to_vec(),
-        membership_service: true,
         ..Default::default()
     })
     .await
     .unwrap();
 
     let subscriber1 = subscriber1_session
-        .declare_subscriber(
-            &key_expr,
-            subscriber1_identity.to_vec(),
-            auth_service.clone(),
-        )
+        .declare_subscriber(&key_expr, subscriber1_identity.to_vec())
         .await
         .unwrap();
 
@@ -62,14 +63,13 @@ async fn test_basic_pubsub_with_joining_subscribers() {
 
     let subscriber2_session = MlsSession::open(ZenohMlsConfig {
         mls_identity: subscriber2_identity.to_vec(),
-        membership_service: true,
         ..Default::default()
     })
     .await
     .unwrap();
 
     let subscriber2 = subscriber2_session
-        .declare_subscriber(&key_expr, subscriber2_identity.to_vec(), auth_service)
+        .declare_subscriber(&key_expr, subscriber2_identity.to_vec())
         .await
         .unwrap();
 

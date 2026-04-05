@@ -36,8 +36,12 @@ pub struct MlsSession {
     identity: Arc<MlsIdentity>,
     ciphersuite: Ciphersuite,
     join_query_timeout: std::time::Duration,
-    membership_service: bool,
     runtimes: Arc<RwLock<HashMap<OwnedKeyExpr, Arc<GroupRuntime>>>>,
+}
+
+pub enum MembershipServiceStatus {
+    Disabled,
+    Enabled(Arc<dyn AuthenticationService>),
 }
 
 impl MlsSession {
@@ -77,30 +81,79 @@ impl MlsSession {
             join_query_timeout: std::time::Duration::from_millis(u64::from(
                 config.join_query_timeout,
             )),
-            membership_service: config.membership_service,
             runtimes: Arc::new(RwLock::new(HashMap::new())),
         };
 
         Ok(session)
     }
 
-    /// Creates MLS state for a key expression owned by this session.
+    /// Creates a new MLS group for `key_expr`.
     ///
-    /// This initializes a fresh local MLS group for `key_expr`.
+    /// Call this on the node that is creating the group for the first time.
+    /// Other nodes should use [`declare_publisher`](Self::declare_publisher) or
+    /// [`declare_subscriber`](Self::declare_subscriber) to join an existing group.
     ///
-    /// Use this on the side that is responsible for creating the group. Peers
-    /// that want to join an existing group should use
-    /// [`declare_publisher`](Self::declare_publisher) or
-    /// [`declare_subscriber`](Self::declare_subscriber) instead.
+    /// If `enable_membership_service` is [`MembershipServiceStatus::Enabled`],
+    /// this node also starts serving membership requests for the new group so
+    /// other nodes can join it.
     ///
     /// # Errors
     ///
-    /// Returns an error if group creation fails.
-    #[tracing::instrument(skip(self))]
-    pub async fn enable_mls(&self, key_expr: &OwnedKeyExpr) -> Result<GroupState> {
+    /// Returns an error if the group cannot be created or if starting the
+    /// membership service fails.
+    #[tracing::instrument(skip(self, enable_membership_service))]
+    pub async fn enable_mls(
+        &self,
+        key_expr: &OwnedKeyExpr,
+        enable_membership_service: MembershipServiceStatus,
+    ) -> Result<GroupState> {
         let group = create_group(self, key_expr).await?;
-        self.insert_runtime(key_expr, group.clone()).await;
+        let runtime = self.insert_runtime(key_expr, group.clone()).await;
+        match enable_membership_service {
+            MembershipServiceStatus::Disabled => {}
+            MembershipServiceStatus::Enabled(authentication_service) => {
+                runtime
+                    .spawn_membership_service(self, authentication_service)
+                    .await?
+            }
+        }
+
         Ok(group)
+    }
+
+    /// Starts a local membership service for an existing local MLS group.
+    ///
+    /// This enables the current node to manage joins, leaves, and membership
+    /// updates for `key_expr`. The group must already exist in the local
+    /// session state, either because this node created it with
+    /// [`enable_mls`](Self::enable_mls) or because it joined it earlier.
+    ///
+    /// Repeated calls are harmless: the per-group runtime only spawns the
+    /// membership worker once.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the group is not present locally or if membership
+    /// service startup fails.
+    #[tracing::instrument(skip(self, authentication_service))]
+    pub async fn enable_membership_service(
+        &self,
+        key_expr: &OwnedKeyExpr,
+        authentication_service: Arc<dyn AuthenticationService>,
+    ) -> Result<()> {
+        let runtime = self
+            .get_runtime(key_expr)
+            .await
+            .ok_or(Error::GroupNotFound(format!(
+                "Group {} not found.",
+                key_expr
+            )))?;
+
+        runtime
+            .spawn_membership_service(self, authentication_service)
+            .await?;
+
+        Ok(())
     }
 
     /// Removes local MLS state managed by this session for `key_expr`.
@@ -116,7 +169,7 @@ impl MlsSession {
         Ok(())
     }
 
-    /// Declares an encrypted publisher for the given key expression.
+    /// Declares a publisher for the given MLS-enabled key expression.
     ///
     /// This joins an already-existing MLS group by querying the membership
     /// service for a welcome message. It does not create the group if no
@@ -127,9 +180,6 @@ impl MlsSession {
     /// * `key_expr` - The key expression to publish to
     /// * `auth_data` - Opaque authentication payload sent if this call needs
     ///   to join an existing remote group
-    /// * `authentication_service` - Authorization backend used if this local
-    ///   runtime starts a membership service for `key_expr`
-    ///
     /// # Returns
     ///
     /// An `MlsPublisher` that encrypts messages before publishing.
@@ -141,19 +191,13 @@ impl MlsSession {
     /// - No existing group is available for `key_expr`
     /// - Commit synchronizer spawning fails
     /// - Zenoh publisher declaration fails
-    #[tracing::instrument(skip(self, authentication_service))]
+    #[tracing::instrument(skip(self))]
     pub async fn declare_publisher<'a>(
         &'a self,
         key_expr: &'a OwnedKeyExpr,
         auth_data: Vec<u8>,
-        authentication_service: Arc<dyn AuthenticationService>,
     ) -> Result<MlsPublisher<'a>> {
         let runtime = self.join_group(key_expr, &auth_data).await?;
-        if self.membership_service {
-            runtime
-                .spawn_membership_service(self, authentication_service)
-                .await?;
-        }
         runtime.spawn_commit_sync(self).await?;
 
         tracing::debug!(key_expression=%key_expr, "declaring publisher");
@@ -173,9 +217,6 @@ impl MlsSession {
     /// * `key_expr` - The key expression to subscribe to
     /// * `auth_data` - Opaque authentication payload sent if this call needs
     ///   to join an existing remote group
-    /// * `authentication_service` - Authorization backend used if this local
-    ///   runtime starts a membership service for `key_expr`
-    ///
     /// # Returns
     ///
     /// An `MlsSubscriber` that decrypts received messages.
@@ -187,19 +228,13 @@ impl MlsSession {
     /// - No existing group is available for `key_expr`
     /// - Commit synchronizer spawning fails
     /// - Zenoh subscriber declaration fails
-    #[tracing::instrument(skip(self, authentication_service))]
+    #[tracing::instrument(skip(self))]
     pub async fn declare_subscriber(
         &self,
         key_expr: &OwnedKeyExpr,
         auth_data: Vec<u8>,
-        authentication_service: Arc<dyn AuthenticationService>,
     ) -> Result<MlsSubscriber> {
         let runtime = self.join_group(key_expr, &auth_data).await?;
-        if self.membership_service {
-            runtime
-                .spawn_membership_service(self, authentication_service)
-                .await?;
-        }
         runtime.spawn_commit_sync(self).await?;
 
         tracing::debug!(key_expression=%key_expr, "declaring subscriber");

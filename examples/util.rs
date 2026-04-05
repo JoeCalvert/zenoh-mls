@@ -7,7 +7,6 @@ use std::{
 use tokio::sync::mpsc;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::Directive;
-use zenoh::config::Config;
 use zenoh::key_expr::{KeyExpr, OwnedKeyExpr};
 use zenoh_mls::{
     AllowListAuthenticationService, AuthenticationService, MlsSession, ZenohMlsConfig,
@@ -51,7 +50,6 @@ pub async fn open_session(identity_prompt: &str) -> (MlsSession, Vec<u8>) {
     let identity_bytes = identity.into_bytes();
     let mls_config = ZenohMlsConfig {
         mls_identity: identity_bytes.clone(),
-        membership_service: true,
         ..Default::default()
     };
 
@@ -62,6 +60,7 @@ pub async fn open_session(identity_prompt: &str) -> (MlsSession, Vec<u8>) {
     (session, identity_bytes)
 }
 
+#[allow(dead_code)]
 pub fn build_auth_service() -> Arc<dyn AuthenticationService> {
     // let auth_service = Arc::new(zenoh_mls::AllowAllAuthenticationService);
 

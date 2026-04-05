@@ -22,7 +22,7 @@ mod transport;
 // TODO: Make the ciphersuite configurable
 const DEFAULT_CIPHERSUITE: Ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519;
 
-pub use config::MlsConfig;
+pub use config::ZenohMlsConfig;
 pub use error::{Error, Result};
 
 // The goal of the public API of zenoh-mls is to be transparent

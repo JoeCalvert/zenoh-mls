@@ -2,7 +2,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use zenoh::config::Config;
 use zenoh::key_expr::OwnedKeyExpr;
-use zenoh_mls::{AllowListAuthenticationService, MlsConfig, MlsSession};
+use zenoh_mls::{AllowListAuthenticationService, ZenohMlsConfig, MlsSession};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn test_basic_pubsub_with_joining_subscribers() {
@@ -19,9 +19,10 @@ async fn test_basic_pubsub_with_joining_subscribers() {
         ],
     )])));
 
-    let publisher_session = MlsSession::open(MlsConfig {
-        zenoh_config: Config::default(),
+    let publisher_session = MlsSession::open(ZenohMlsConfig {
         mls_identity: publisher_identity.to_vec(),
+        membership_service: true,
+        ..Default::default()
     })
     .await
     .unwrap();
@@ -33,9 +34,10 @@ async fn test_basic_pubsub_with_joining_subscribers() {
         .await
         .unwrap();
 
-    let subscriber1_session = MlsSession::open(MlsConfig {
-        zenoh_config: Config::default(),
+    let subscriber1_session = MlsSession::open(ZenohMlsConfig {
         mls_identity: subscriber1_identity.to_vec(),
+        membership_service: true,
+        ..Default::default()
     })
     .await
     .unwrap();
@@ -58,9 +60,10 @@ async fn test_basic_pubsub_with_joining_subscribers() {
     };
     assert_eq!(&plaintext1[..], b"message1");
 
-    let subscriber2_session = MlsSession::open(MlsConfig {
-        zenoh_config: Config::default(),
+    let subscriber2_session = MlsSession::open(ZenohMlsConfig {
         mls_identity: subscriber2_identity.to_vec(),
+        membership_service: true,
+        ..Default::default()
     })
     .await
     .unwrap();

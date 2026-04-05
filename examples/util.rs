@@ -9,7 +9,7 @@ use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::Directive;
 use zenoh::config::Config;
 use zenoh::key_expr::{KeyExpr, OwnedKeyExpr};
-use zenoh_mls::{AllowListAuthenticationService, AuthenticationService, MlsConfig, MlsSession};
+use zenoh_mls::{AllowListAuthenticationService, AuthenticationService, ZenohMlsConfig, MlsSession};
 
 pub fn init_tracing() {
     // Disable admin logs to ignore noisy errors on leave
@@ -47,9 +47,10 @@ pub fn prompt_key_expr_with_default(prompt: &str, default: &str) -> OwnedKeyExpr
 pub async fn open_session(identity_prompt: &str) -> (MlsSession, Vec<u8>) {
     let identity = prompt_user(identity_prompt);
     let identity_bytes = identity.into_bytes();
-    let mls_config = MlsConfig {
-        zenoh_config: Config::default(),
+    let mls_config = ZenohMlsConfig {
         mls_identity: identity_bytes.clone(),
+        membership_service: true,
+        ..Default::default()
     };
 
     let session = MlsSession::open(mls_config)

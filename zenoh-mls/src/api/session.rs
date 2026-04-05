@@ -13,7 +13,7 @@ use crate::membership::membership_service::MembershipService;
 use crate::membership::update::commit_self_update;
 use crate::{
     AuthenticationService, api::publisher::MlsPublisher, api::subscriber::MlsSubscriber,
-    config::MlsConfig, mls::group::GroupState, mls::identity::MlsIdentity,
+    config::ZenohMlsConfig, mls::group::GroupState, mls::identity::MlsIdentity,
 };
 use openmls::prelude::tls_codec::Serialize;
 use openmls_rust_crypto::OpenMlsRustCrypto;
@@ -54,7 +54,7 @@ impl MlsSession {
     /// - Zenoh session fails to open
     /// - Identity creation fails
     #[tracing::instrument(skip(config))]
-    pub async fn open(config: MlsConfig) -> Result<Self> {
+    pub async fn open(config: ZenohMlsConfig) -> Result<Self> {
         tracing::debug!("opening session");
         let session = zenoh::open(config.zenoh_config).await?;
         let provider = Arc::new(OpenMlsRustCrypto::default());

@@ -6,7 +6,7 @@ use openmls::{
 };
 use zenoh::{key_expr::OwnedKeyExpr, sample::Locality};
 
-use crate::membership::membership_service::{JoinRequest, JoinResponse, MembershipRequest};
+use crate::membership::membership_service::{JoinRequest, JoinResponse};
 use crate::transport::keyexprs::MlsKeyExpr;
 use crate::{Error, MlsSession, Result, mls::group::GroupState};
 use openmls::prelude::tls_codec::Serialize;
@@ -58,12 +58,12 @@ pub(crate) async fn join_group(
     }
 }
 
-/// Query the group's membership endpoint in order to get a Welcome.
+/// Query the group's join endpoint in order to get a Welcome.
 ///
-/// Sends a serialized [`MembershipRequest::Join`] containing the local
-/// `KeyPackage` and application auth payload to `{key_expr}/mls/membership`.
-/// If a coordinator is listening for the key expression and authorizes the
-/// request, it returns the corresponding Welcome.
+/// Sends a serialized [`JoinRequest`] containing the local `KeyPackage` and
+/// application auth payload to `{key_expr}/mls/join`.
+/// If a membership service is listening for the key expression and authorizes
+/// the request, it returns the corresponding Welcome.
 ///
 /// # Arguments
 ///
@@ -88,16 +88,17 @@ pub(crate) async fn query_for_welcome(
         .key_package()
         .tls_serialize_detached()
         .map_err(Error::TlsSerialization)?;
-    let payload = MembershipRequest::Join(JoinRequest {
+
+    let payload = postcard::to_stdvec(&JoinRequest {
         key_package: key_package_bytes,
         auth_data: auth_data.to_vec(),
     })
-    .encode();
+    .map_err(|err| Error::UnexpectedMessageType(err.to_string()))?;
 
-    tracing::debug!("sending query with KeyPackage to mls/membership");
+    tracing::debug!("sending query with KeyPackage to mls/join");
     let replies = session
         .inner()
-        .get(mls_keyexpr.membership()?)
+        .get(mls_keyexpr.join()?)
         .payload(payload)
         .target(zenoh::query::QueryTarget::BestMatching)
         .allowed_destination(Locality::Remote)
@@ -108,7 +109,8 @@ pub(crate) async fn query_for_welcome(
         match reply.result() {
             Ok(sample) => {
                 let payload = sample.payload().to_bytes();
-                let join_response = JoinResponse::decode(&payload)?;
+                let join_response: JoinResponse = postcard::from_bytes(&payload)
+                    .map_err(|err| Error::UnexpectedMessageType(err.to_string()))?;
 
                 match join_response {
                     JoinResponse::Welcome(payload) => {

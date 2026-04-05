@@ -1,11 +1,12 @@
 //! Membership service for managing MLS group membership over Zenoh.
 //!
 //! This module provides the [`MembershipService`] type, which owns the
-//! membership control queryable for a group. Join and leave requests are
-//! received on `{key_expr}/mls/membership`, translated into MLS operations by
-//! the coordinator, and propagated to the rest of the group through commits.
+//! membership control queryables for a group. Join requests are received on
+//! `{key_expr}/mls/join` and leave requests on `{key_expr}/mls/leave`,
+//! translated into MLS operations by the membership service, and propagated to
+//! the rest of the group through commits.
 
-use std::{convert::TryInto, sync::Arc};
+use std::sync::Arc;
 
 use crate::error::{Error, Result};
 use crate::membership::{decode_protocol_message, put_commit};
@@ -18,6 +19,7 @@ use openmls::prelude::{
 };
 use openmls_rust_crypto::OpenMlsRustCrypto;
 use openmls_traits::OpenMlsProvider;
+use serde::{Deserialize, Serialize as SerdeSerialize};
 use sha2::{Digest, Sha256};
 use tokio::task::JoinHandle;
 use zenoh::key_expr::OwnedKeyExpr;
@@ -27,122 +29,30 @@ use crate::api::session::MlsSession;
 use crate::mls::group::GroupState;
 use crate::transport::keyexprs::MlsKeyExpr;
 
+#[derive(SerdeSerialize, Deserialize)]
 pub(crate) struct JoinRequest {
     pub key_package: Vec<u8>,
     pub auth_data: Vec<u8>,
 }
 
-impl JoinRequest {
-    fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(8 + self.key_package.len() + self.auth_data.len());
-
-        out.extend_from_slice(&(self.key_package.len() as u32).to_be_bytes());
-        out.extend_from_slice(&self.key_package);
-        out.extend_from_slice(&(self.auth_data.len() as u32).to_be_bytes());
-        out.extend_from_slice(&self.auth_data);
-
-        out
-    }
-
-    fn decode(bytes: &[u8]) -> Result<Self> {
-        let (key_package, rest) = decode_len_prefixed(bytes)?;
-        let (auth_data, rest) = decode_len_prefixed(rest)?;
-
-        if !rest.is_empty() {
-            return Err(Error::UnexpectedMessageType(
-                "trailing bytes in join request".to_string(),
-            ));
-        }
-
-        Ok(Self {
-            key_package: key_package.to_vec(),
-            auth_data: auth_data.to_vec(),
-        })
-    }
-}
-
+#[derive(SerdeSerialize, Deserialize)]
 pub(crate) enum JoinResponse {
     Welcome(Vec<u8>),
     Denied(String),
 }
 
-impl JoinResponse {
-    pub(crate) fn encode(&self) -> Vec<u8> {
-        let (tag, body) = match self {
-            Self::Welcome(body) => (b'W', body.clone()),
-            Self::Denied(reason) => (b'D', reason.as_bytes().to_vec()),
-        };
-
-        let mut out = Vec::with_capacity(1 + body.len());
-        out.push(tag);
-        out.extend_from_slice(&body);
-        out
-    }
-
-    pub(crate) fn decode(bytes: &[u8]) -> Result<Self> {
-        let Some((tag, body)) = bytes.split_first() else {
-            return Err(Error::UnexpectedMessageType(
-                "empty join response payload".to_string(),
-            ));
-        };
-
-        match tag {
-            b'W' => Ok(Self::Welcome(body.to_vec())),
-            b'D' => Ok(Self::Denied(String::from_utf8_lossy(body).into_owned())),
-            _ => Err(Error::UnexpectedMessageType(
-                "unknown join response".to_string(),
-            )),
-        }
-    }
-}
-
-pub(crate) enum MembershipRequest {
-    Join(JoinRequest),
-    Leave(Vec<u8>),
-}
-
-impl MembershipRequest {
-    pub(crate) fn encode(&self) -> Vec<u8> {
-        let (tag, body) = match self {
-            Self::Join(join) => (b'J', join.encode()),
-            Self::Leave(body) => (b'L', body.clone()),
-        };
-
-        let mut out = Vec::with_capacity(1 + body.len());
-        out.push(tag);
-        out.extend_from_slice(&body);
-        out
-    }
-
-    fn decode(bytes: &[u8]) -> Result<Self> {
-        let Some((tag, body)) = bytes.split_first() else {
-            return Err(Error::UnexpectedMessageType(
-                "empty memebership payload".to_string(),
-            ));
-        };
-
-        match tag {
-            b'J' => Ok(Self::Join(JoinRequest::decode(body)?)),
-            b'L' => Ok(Self::Leave(body.to_vec())),
-            _ => Err(Error::UnexpectedMessageType(
-                "unknown membership request".to_string(),
-            )),
-        }
-    }
-}
-
 /// Manages group membership changes and welcome message distribution.
 ///
-/// The `MembershipService` monitors a group's membership queryable and reacts
-/// to serialized [`MembershipRequest`] values:
+/// The `MembershipService` monitors a group's join and leave queryables:
 ///
 /// 1. `Join` requests decode the join payload, authorize it through the
 ///    configured [`AuthenticationService`], add the new member, publish the
 ///    resulting commit, and return the welcome message in the query reply.
-/// 2. `Leave` requests authenticate the leaving member, create a coordinator
-///    remove commit for that member, publish the commit, and reply with an ack.
+/// 2. `Leave` requests authenticate the leaving member, create a membership
+///    service remove commit for that member, publish the commit, and reply
+///    with an ack.
 ///
-/// The service acts as a group manager or coordinator. In a production
+/// The service acts as a group manager. In a production
 /// deployment, this role could be centralized (single service per group) or
 /// distributed (multiple services with consensus).
 pub(crate) struct MembershipService {
@@ -158,7 +68,8 @@ impl MembershipService {
     /// Spawns a new membership service for the given session and key expression.
     ///
     /// The service will:
-    /// - Declare a membership queryable at `{key_expr}/mls/membership`
+    /// - Declare join and leave queryables at `{key_expr}/mls/join` and
+    ///   `{key_expr}/mls/leave`
     /// - Process join and leave requests
     /// - Authorize join requests with the supplied authentication service
     /// - Publish the resulting commits and welcome messages
@@ -188,10 +99,16 @@ impl MembershipService {
                 key_expr
             )))?;
 
-        tracing::debug!("declaring queryable for mls/membership");
-        let queryable = session
+        tracing::debug!("declaring queryables for mls/join and mls/leave");
+        let join_queryable = session
             .inner()
-            .declare_queryable(MlsKeyExpr::new(key_expr).membership()?)
+            .declare_queryable(MlsKeyExpr::new(key_expr).join()?)
+            .complete(true)
+            .await?;
+
+        let leave_queryable = session
+            .inner()
+            .declare_queryable(MlsKeyExpr::new(key_expr).leave()?)
             .complete(true)
             .await?;
 
@@ -201,17 +118,45 @@ impl MembershipService {
         let auth_service = authentication_service.clone();
 
         let task_handle = tokio::spawn(async move {
-            while let Ok(query) = queryable.recv_async().await {
-                if let Err(err) = Self::handle_membership_query(
-                    &session,
-                    &group,
-                    &key_expr,
-                    auth_service.as_ref(),
-                    query,
-                )
-                .await
-                {
-                    tracing::error!(key_expression = %key_expr, error = %err, "membership request failed");
+            loop {
+                tokio::select! {
+                    join_result = join_queryable.recv_async() => {
+                        match join_result {
+                            Ok(query) => {
+                                if let Err(err) = Self::handle_join_query(
+                                    &session,
+                                    &group,
+                                    &key_expr,
+                                    auth_service.as_ref(),
+                                    query,
+                                ).await  {
+                                    tracing::error!(key_expression=%key_expr, error = %err, "join request failed");
+                                }
+                            }
+                            Err(err) => {
+                                tracing::debug!(key_expression = %key_expr, error = %err, "join queryable closed");
+                                break;
+                            }
+                        }
+                    }
+                    leave_result = leave_queryable.recv_async() => {
+                        match leave_result {
+                            Ok(query) => {
+                                if let Err(err) = Self::handle_leave_query(
+                                    &session,
+                                    &group,
+                                    &key_expr,
+                                    query,
+                                ).await {
+                                    tracing::error!(key_expression = %key_expr, error = %err, "leave request failed");
+                                }
+                            }
+                            Err(err) => {
+                                tracing::debug!(key_expression = %key_expr, error = %err, "leave queryable closed");
+                                break;
+                            }
+                        }
+                    }
                 }
             }
         });
@@ -222,10 +167,11 @@ impl MembershipService {
         })
     }
 
-    /// Decodes a membership request and dispatches it to the specialized
-    /// join or leave handler.
+    /// Handles a join request by validating the supplied key package,
+    /// authorizing the join context, updating the local group, publishing the
+    /// resulting commit, and replying with the welcome message.
     #[tracing::instrument(skip(session, group, authentication_service, query), fields(key_expression = %key_expr))]
-    async fn handle_membership_query(
+    async fn handle_join_query(
         session: &MlsSession,
         group: &GroupState,
         key_expr: &OwnedKeyExpr,
@@ -235,53 +181,19 @@ impl MembershipService {
         let payload = match query.payload() {
             Some(payload) => payload.to_bytes(),
             None => {
-                tracing::warn!("membership query missing payload");
-                let _ = query.reply_err("missing membership payload").await;
+                let _ = query.reply_err("missing join payload").await;
                 return Ok(());
             }
         };
 
-        let request = match MembershipRequest::decode(&payload) {
+        let join_request: JoinRequest = match postcard::from_bytes(&payload) {
             Ok(request) => request,
             Err(err) => {
-                tracing::warn!(error = %err, "failed to decode membership request");
                 let _ = query.reply_err(err.to_string()).await;
                 return Ok(());
             }
         };
 
-        match request {
-            MembershipRequest::Join(join_request) => {
-                tracing::debug!("received join query");
-                Self::handle_join_query(
-                    session,
-                    group,
-                    key_expr,
-                    authentication_service,
-                    query,
-                    join_request,
-                )
-                .await
-            }
-            MembershipRequest::Leave(body) => {
-                tracing::debug!("received leave query");
-                Self::handle_leave_query(session, group, key_expr, query, &body).await
-            }
-        }
-    }
-
-    /// Handles a join request by validating the supplied key package,
-    /// authorizing the join context, updating the local group, publishing the
-    /// resulting commit, and replying with the welcome message.
-    #[tracing::instrument(skip(session, group, authentication_service, query, join_request), fields(key_expression = %key_expr))]
-    async fn handle_join_query(
-        session: &MlsSession,
-        group: &GroupState,
-        key_expr: &OwnedKeyExpr,
-        authentication_service: &dyn AuthenticationService,
-        query: Query,
-        join_request: JoinRequest,
-    ) -> Result<()> {
         let mls_keyexpr = MlsKeyExpr::new(key_expr);
 
         let keypackage =
@@ -306,8 +218,9 @@ impl MembershipService {
             .await
         {
             tracing::warn!(error = %err, "join authorization failed");
-            let response = JoinResponse::Denied(err.to_string()).encode();
-            let _ = query.reply(mls_keyexpr.membership()?, response).await;
+            let response = postcard::to_stdvec(&JoinResponse::Denied(err.to_string()))
+                .map_err(|err| Error::UnexpectedMessageType(err.to_string()))?;
+            let _ = query.reply(mls_keyexpr.join()?, response).await;
             return Ok(());
         }
 
@@ -331,26 +244,35 @@ impl MembershipService {
         let response_bytes = join_response
             .tls_serialize_detached()
             .map_err(Error::TlsSerialization)?;
-        let response = JoinResponse::Welcome(response_bytes).encode();
+        let response = postcard::to_stdvec(&JoinResponse::Welcome(response_bytes))
+            .map_err(|err| Error::UnexpectedMessageType(err.to_string()))?;
 
         tracing::debug!("replying to join request with welcome and ratchet tree...");
-        query.reply(mls_keyexpr.membership()?, response).await?;
+        query.reply(mls_keyexpr.join()?, response).await?;
 
         Ok(())
     }
 
     /// Handles a leave request by authenticating the sender's leave proposal,
-    /// removing that member directly from the coordinator's group state,
-    /// publishing the resulting remove commit, and replying with an ack.
-    #[tracing::instrument(skip(session, group, query, body), fields(key_expression = %key_expr))]
+    /// removing that member directly from the membership service's group
+    /// state, publishing the resulting remove commit, and replying with an
+    /// ack.
+    #[tracing::instrument(skip(session, group, query), fields(key_expression = %key_expr))]
     async fn handle_leave_query(
         session: &MlsSession,
         group: &GroupState,
         key_expr: &OwnedKeyExpr,
         query: Query,
-        body: &[u8],
     ) -> Result<()> {
-        let protocol_message = match decode_protocol_message(body, "proposal message") {
+        let payload = match query.payload() {
+            Some(payload) => payload.to_bytes(),
+            None => {
+                let _ = query.reply_err("missing leave payload").await;
+                return Ok(());
+            }
+        };
+
+        let protocol_message = match decode_protocol_message(&payload, "proposal message") {
             Ok(message) => message,
             Err(err) => {
                 tracing::warn!(error = %err, "invalid leave request message type");
@@ -421,7 +343,7 @@ impl MembershipService {
 
         tracing::debug!(removed = %removed, "replying to leave request with ack");
         query
-            .reply(MlsKeyExpr::new(key_expr).membership()?, Vec::<u8>::new())
+            .reply(MlsKeyExpr::new(key_expr).leave()?, Vec::<u8>::new())
             .await?;
         Ok(())
     }
@@ -498,25 +420,6 @@ impl MembershipService {
     pub(crate) fn abort(self) {
         self.task_handle.abort();
     }
-}
-
-fn decode_len_prefixed(bytes: &[u8]) -> Result<(&[u8], &[u8])> {
-    if bytes.len() < 4 {
-        return Err(Error::UnexpectedMessageType(
-            "truncated length prefixed field".to_string(),
-        ));
-    }
-
-    let len = u32::from_be_bytes(bytes[0..4].try_into().unwrap()) as usize;
-    let body = &bytes[4..];
-
-    if body.len() < len {
-        return Err(Error::UnexpectedMessageType(
-            "truncated length-pefixed payload".to_string(),
-        ));
-    }
-
-    Ok(body.split_at(len))
 }
 
 fn build_join_context(

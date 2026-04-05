@@ -18,9 +18,16 @@ impl<'a> MlsKeyExpr<'a> {
             .try_into()
             .map_err(|source| Error::ZenohInvalidKeyExpression { key_expr, source })
     }
+    pub(crate) fn join(&self) -> Result<OwnedKeyExpr> {
+        let key_expr = format!("{}/mls/join", self.base.as_str());
+        key_expr
+            .clone()
+            .try_into()
+            .map_err(|source| Error::ZenohInvalidKeyExpression { key_expr, source })
+    }
 
-    pub(crate) fn membership(&self) -> Result<OwnedKeyExpr> {
-        let key_expr = format!("{}/mls/membership", self.base.as_str());
+    pub(crate) fn leave(&self) -> Result<OwnedKeyExpr> {
+        let key_expr = format!("{}/mls/leave", self.base.as_str());
         key_expr
             .clone()
             .try_into()

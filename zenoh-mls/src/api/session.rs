@@ -173,7 +173,7 @@ impl MlsSession {
     ///
     /// This joins an already-existing MLS group by querying the membership
     /// service for a welcome message. It does not create the group if no
-    /// coordinator is available for `key_expr`.
+    /// membership service is available for `key_expr`.
     ///
     /// # Arguments
     ///
@@ -210,7 +210,7 @@ impl MlsSession {
     ///
     /// This joins an already-existing MLS group by querying the membership
     /// service for a welcome message. It does not create the group if no
-    /// coordinator is available for `key_expr`.
+    /// membership service is available for `key_expr`.
     ///
     /// # Arguments
     ///
@@ -299,7 +299,7 @@ impl MlsSession {
     /// Removes a group member identified by their MLS credential bytes.
     ///
     /// This resolves the provided identity to a leaf index in the local group
-    /// view and asks the coordinator-side membership service to create and
+    /// view and asks the membership service to create and
     /// publish a remove commit.
     ///
     /// # Arguments

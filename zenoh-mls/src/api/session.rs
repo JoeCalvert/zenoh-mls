@@ -15,6 +15,7 @@ use crate::{
     AuthenticationService, api::publisher::MlsPublisher, api::subscriber::MlsSubscriber,
     config::ZenohMlsConfig, mls::group::GroupState, mls::identity::MlsIdentity,
 };
+use openmls::prelude::Ciphersuite;
 use openmls::prelude::tls_codec::Serialize;
 use openmls_rust_crypto::OpenMlsRustCrypto;
 use tokio::sync::RwLock;
@@ -33,6 +34,9 @@ pub struct MlsSession {
     inner: Arc<Session>,
     provider: Arc<OpenMlsRustCrypto>,
     identity: Arc<MlsIdentity>,
+    ciphersuite: Ciphersuite,
+    join_query_timeout: std::time::Duration,
+    membership_service: bool,
     runtimes: Arc<RwLock<HashMap<OwnedKeyExpr, Arc<GroupRuntime>>>>,
 }
 
@@ -56,14 +60,24 @@ impl MlsSession {
     #[tracing::instrument(skip(config))]
     pub async fn open(config: ZenohMlsConfig) -> Result<Self> {
         tracing::debug!("opening session");
+        let ciphersuite: Ciphersuite = config.ciphersuite.into();
         let session = zenoh::open(config.zenoh_config).await?;
         let provider = Arc::new(OpenMlsRustCrypto::default());
-        let identity = Arc::new(MlsIdentity::new(provider.as_ref(), &config.mls_identity)?);
+        let identity = Arc::new(MlsIdentity::new(
+            provider.as_ref(),
+            &config.mls_identity,
+            ciphersuite,
+        )?);
 
         let session = Self {
             inner: Arc::new(session),
             provider,
             identity,
+            ciphersuite,
+            join_query_timeout: std::time::Duration::from_millis(u64::from(
+                config.join_query_timeout,
+            )),
+            membership_service: config.membership_service,
             runtimes: Arc::new(RwLock::new(HashMap::new())),
         };
 
@@ -135,9 +149,11 @@ impl MlsSession {
         authentication_service: Arc<dyn AuthenticationService>,
     ) -> Result<MlsPublisher<'a>> {
         let runtime = self.join_group(key_expr, &auth_data).await?;
-        runtime
-            .spawn_membership_service(self, authentication_service)
-            .await?;
+        if self.membership_service {
+            runtime
+                .spawn_membership_service(self, authentication_service)
+                .await?;
+        }
         runtime.spawn_commit_sync(self).await?;
 
         tracing::debug!(key_expression=%key_expr, "declaring publisher");
@@ -179,9 +195,11 @@ impl MlsSession {
         authentication_service: Arc<dyn AuthenticationService>,
     ) -> Result<MlsSubscriber> {
         let runtime = self.join_group(key_expr, &auth_data).await?;
-        runtime
-            .spawn_membership_service(self, authentication_service)
-            .await?;
+        if self.membership_service {
+            runtime
+                .spawn_membership_service(self, authentication_service)
+                .await?;
+        }
         runtime.spawn_commit_sync(self).await?;
 
         tracing::debug!(key_expression=%key_expr, "declaring subscriber");
@@ -306,6 +324,16 @@ impl MlsSession {
     /// Returns a reference to this session's local MLS identity.
     pub(crate) fn identity(&self) -> &MlsIdentity {
         &self.identity
+    }
+
+    /// Returns the configured ciphersuite for this session.
+    pub(crate) fn ciphersuite(&self) -> Ciphersuite {
+        self.ciphersuite
+    }
+
+    /// Returns the welcome query timeout for this session.
+    pub(crate) fn join_query_timeout(&self) -> std::time::Duration {
+        self.join_query_timeout
     }
 
     /// Returns the runtime currently associated with `key_expr`, if any.

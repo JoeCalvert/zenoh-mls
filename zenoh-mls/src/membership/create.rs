@@ -13,6 +13,10 @@ pub(crate) async fn create_group(
     }
 
     tracing::debug!("group not present in local registry, creating...");
-    let mls_group = GroupState::create(session.provider(), session.identity())?;
+    let mls_group = GroupState::create(
+        session.provider(),
+        session.identity(),
+        session.ciphersuite(),
+    )?;
     GroupState::new(mls_group)
 }

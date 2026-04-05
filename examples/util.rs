@@ -9,7 +9,9 @@ use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::Directive;
 use zenoh::config::Config;
 use zenoh::key_expr::{KeyExpr, OwnedKeyExpr};
-use zenoh_mls::{AllowListAuthenticationService, AuthenticationService, ZenohMlsConfig, MlsSession};
+use zenoh_mls::{
+    AllowListAuthenticationService, AuthenticationService, MlsSession, ZenohMlsConfig,
+};
 
 pub fn init_tracing() {
     // Disable admin logs to ignore noisy errors on leave

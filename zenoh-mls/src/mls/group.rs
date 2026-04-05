@@ -7,8 +7,9 @@ use std::sync::Arc;
 
 use crate::Error;
 use crate::error::Result;
-use crate::{DEFAULT_CIPHERSUITE, mls::identity::MlsIdentity};
+use crate::mls::identity::MlsIdentity;
 use openmls::group::{QueuedProposal, StagedCommit};
+use openmls::prelude::Ciphersuite;
 use openmls::prelude::group_info::GroupInfo;
 use openmls::prelude::{
     KeyPackage, LeafNodeIndex, LeafNodeParameters, MlsMessageOut, ProcessedMessage,
@@ -41,17 +42,21 @@ impl GroupState {
         })
     }
 
-    /// Creates a new MLS group with the crate's default configuration.
+    /// Creates a new MLS group with the configured ciphersuite.
     ///
     /// # Arguments
     ///
     /// * `provider` - The cryptographic backend
     /// * `identity` - The identity of the group creator
-    pub fn create(provider: &OpenMlsRustCrypto, identity: &MlsIdentity) -> Result<MlsGroup> {
+    pub fn create(
+        provider: &OpenMlsRustCrypto,
+        identity: &MlsIdentity,
+        ciphersuite: Ciphersuite,
+    ) -> Result<MlsGroup> {
         let group = MlsGroup::builder()
             .padding_size(100)
             .sender_ratchet_configuration(SenderRatchetConfiguration::new(10, 200))
-            .ciphersuite(DEFAULT_CIPHERSUITE)
+            .ciphersuite(ciphersuite)
             .use_ratchet_tree_extension(true)
             .build(
                 provider,
@@ -328,7 +333,13 @@ mod tests {
         assert_matches!(
             GroupState::create(
                 &provider,
-                &MlsIdentity::new(&provider, b"test_user").unwrap()
+                &MlsIdentity::new(
+                    &provider,
+                    b"test_user",
+                    Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519,
+                )
+                .unwrap(),
+                Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519,
             ),
             Ok(_)
         );

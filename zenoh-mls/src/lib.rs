@@ -8,8 +8,6 @@
 //!
 //! - **Groups**: Each Zenoh key expression maps to an MLS group. Members can
 //!   send encrypted messages using [`MlsPublisher`] and receive using [`MlsSubscriber`].
-use openmls::prelude::Ciphersuite;
-
 mod api;
 mod auth;
 mod config;
@@ -18,11 +16,7 @@ mod membership;
 mod mls;
 mod transport;
 
-/// Default ciphersuite for MLS operations.
-// TODO: Make the ciphersuite configurable
-const DEFAULT_CIPHERSUITE: Ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519;
-
-pub use config::ZenohMlsConfig;
+pub use config::{ConfigCiphersuite, ZenohMlsConfig};
 pub use error::{Error, Result};
 
 // The goal of the public API of zenoh-mls is to be transparent

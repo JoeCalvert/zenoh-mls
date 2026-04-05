@@ -47,7 +47,7 @@ pub(crate) async fn join_group(
     }
 
     tracing::debug!("trying to join group");
-    match query_for_welcome(session, key_expr, auth_data, Duration::from_millis(100)).await? {
+    match query_for_welcome(session, key_expr, auth_data, session.join_query_timeout()).await? {
         WelcomeQueryResult::Welcome(welcome, ratchet_tree) => {
             get_group_from_welcome(session, key_expr, welcome, ratchet_tree).await
         }

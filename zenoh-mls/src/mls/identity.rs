@@ -3,12 +3,13 @@
 //! This module handles the creation and management of MLS identities,
 //! which include credentials, signature keys, and key packages.
 
-use openmls::prelude::{BasicCredential, CredentialWithKey, KeyPackage, KeyPackageBundle};
+use openmls::prelude::{
+    BasicCredential, Ciphersuite, CredentialWithKey, KeyPackage, KeyPackageBundle,
+};
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_rust_crypto::OpenMlsRustCrypto;
 use openmls_traits::OpenMlsProvider;
 
-use crate::DEFAULT_CIPHERSUITE;
 use crate::error::{Error, Result};
 
 /// Represents an MLS participant's cryptographic identity.
@@ -31,7 +32,7 @@ impl MlsIdentity {
     /// Creates a new MLS identity from raw identity bytes.
     ///
     /// This generates a new signature keypair and key package based on
-    /// the provided identity bytes and the default ciphersuite.
+    /// the provided identity bytes and ciphersuite.
     ///
     /// # Arguments
     ///
@@ -44,9 +45,13 @@ impl MlsIdentity {
     /// - Key generation fails
     /// - Storing the signature keys fails
     /// - Key package creation fails
-    pub fn new(provider: &OpenMlsRustCrypto, identity: &[u8]) -> Result<Self> {
+    pub fn new(
+        provider: &OpenMlsRustCrypto,
+        identity: &[u8],
+        ciphersuite: Ciphersuite,
+    ) -> Result<Self> {
         let credential: BasicCredential = BasicCredential::new(identity.to_vec());
-        let signature_keys = SignatureKeyPair::new(DEFAULT_CIPHERSUITE.signature_algorithm())?;
+        let signature_keys = SignatureKeyPair::new(ciphersuite.signature_algorithm())?;
 
         signature_keys
             .store(provider.storage())
@@ -58,7 +63,7 @@ impl MlsIdentity {
         };
 
         let key_package = KeyPackage::builder().build(
-            DEFAULT_CIPHERSUITE,
+            ciphersuite,
             provider,
             &signature_keys,
             credential_with_key,
@@ -98,13 +103,23 @@ mod tests {
 
     #[test]
     fn test_new_identity() {
-        let identity = MlsIdentity::new(&test_provider(), b"alice").unwrap();
+        let identity = MlsIdentity::new(
+            &test_provider(),
+            b"alice",
+            Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519,
+        )
+        .unwrap();
         assert_eq!(identity.credential.identity(), b"alice");
     }
 
     #[test]
     fn test_credential_with_key() {
-        let identity = MlsIdentity::new(&test_provider(), b"bob").unwrap();
+        let identity = MlsIdentity::new(
+            &test_provider(),
+            b"bob",
+            Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519,
+        )
+        .unwrap();
         let credential_with_key = identity.credential_with_key();
 
         assert_eq!(
@@ -117,14 +132,22 @@ mod tests {
     fn test_different_identities() {
         let provider = test_provider();
         assert_ne!(
-            MlsIdentity::new(&provider, b"alice")
-                .unwrap()
-                .credential
-                .identity(),
-            MlsIdentity::new(&provider, b"bob")
-                .unwrap()
-                .credential
-                .identity()
+            MlsIdentity::new(
+                &provider,
+                b"alice",
+                Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519,
+            )
+            .unwrap()
+            .credential
+            .identity(),
+            MlsIdentity::new(
+                &provider,
+                b"bob",
+                Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519,
+            )
+            .unwrap()
+            .credential
+            .identity()
         );
     }
 }

@@ -1,9 +1,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use zenoh::key_expr::OwnedKeyExpr;
-use zenoh_mls::{
-    AllowListAuthenticationService, MembershipServiceStatus, MlsSession, ZenohMlsConfig,
-};
+use zenoh_mls::{AllowListAuthenticationService, MlsSession, ZenohMlsConfig};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn test_basic_pubsub_with_joining_subscribers() {
@@ -28,10 +26,7 @@ async fn test_basic_pubsub_with_joining_subscribers() {
     .unwrap();
 
     publisher_session
-        .enable_mls(
-            &key_expr,
-            MembershipServiceStatus::Enabled(auth_service.clone()),
-        )
+        .enable_mls(&key_expr, auth_service.clone())
         .await
         .unwrap();
 

@@ -1,7 +1,7 @@
-//! Simplified multi-membership-service topology example.
+//! Simplified single-membership-service topology example.
 //!
 //! This example hardcodes the following Zenoh topology through config files:
-//! `sub1 -- pub1(membership service) -- sub3 -- pub2(membership service) -- sub2`
+//! `sub1 -- pub1(membership service) -- sub3 -- pub2 -- sub2`
 //!
 //! It starts all five nodes inside one process and exposes a small command set:
 //! - `/join`: concurrently join `sub1` and `sub2`
@@ -18,8 +18,7 @@ use openmls::prelude::ProcessedMessageContent;
 use tokio::join;
 use util::{init_tracing, prompt_user};
 use zenoh_mls::{
-    AllowAllAuthenticationService, AuthenticationService, MembershipServiceStatus, MlsPublisher,
-    MlsSession, MlsSubscriber,
+    AllowAllAuthenticationService, AuthenticationService, MlsPublisher, MlsSession, MlsSubscriber,
 };
 
 const KEY_EXPR: &str = "test/multi-membership";
@@ -64,9 +63,7 @@ struct Harness {
     key_expr: &'static zenoh::key_expr::OwnedKeyExpr,
 }
 
-fn build_auth_service(
-    _key_expr: &zenoh::key_expr::OwnedKeyExpr,
-) -> Arc<dyn AuthenticationService> {
+fn build_auth_service(_key_expr: &zenoh::key_expr::OwnedKeyExpr) -> Arc<dyn AuthenticationService> {
     Arc::new(AllowAllAuthenticationService)
 }
 
@@ -93,18 +90,13 @@ async fn build_harness() -> Harness {
     let sub2 = Box::leak(Box::new(open_node("sub2", SUB2_CONFIG).await));
 
     pub1.session
-        .enable_mls(key_expr, MembershipServiceStatus::Enabled(auth_service.clone()))
+        .enable_mls(key_expr, auth_service)
         .await
         .expect("pub1 failed to create group");
 
     let pub1_handle = join_publisher(pub1, key_expr).await;
     let sub3_handle = Some(join_subscriber(sub3, key_expr).await);
     let pub2_handle = join_publisher(pub2, key_expr).await;
-
-    pub2.session
-        .enable_membership_service(key_expr, auth_service)
-        .await
-        .expect("pub2 failed to start membership service");
 
     println!("Topology ready on `{}`", KEY_EXPR);
     println!("Bootstrap complete: pub1 created the group, sub3 joined, pub2 joined");

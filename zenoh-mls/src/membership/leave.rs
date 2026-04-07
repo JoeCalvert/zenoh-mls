@@ -6,7 +6,6 @@
 
 use openmls::prelude::tls_codec::Serialize;
 use zenoh::key_expr::OwnedKeyExpr;
-use zenoh::sample::Locality;
 
 use crate::error::Result;
 use crate::transport::keyexprs::MlsKeyExpr;
@@ -36,8 +35,6 @@ pub(crate) async fn request_leave(session: &MlsSession, key_expr: &OwnedKeyExpr)
     let replies = session
         .inner()
         .get(MlsKeyExpr::new(key_expr).leave()?)
-        .target(zenoh::query::QueryTarget::BestMatching)
-        .allowed_destination(Locality::Remote)
         .payload(leave_bytes)
         .await
         .map_err(Error::ZenohGet)?;

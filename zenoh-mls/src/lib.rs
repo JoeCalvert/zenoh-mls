@@ -22,7 +22,7 @@ pub use error::{Error, Result};
 // The goal of the public API of zenoh-mls is to be transparent
 // with respect to Zenoh original APIs.
 pub use api::publisher::MlsPublisher;
-pub use api::session::{MembershipServiceStatus, MlsSession};
+pub use api::session::MlsSession;
 pub use api::subscriber::MlsSubscriber;
 pub use auth::{
     AllowAllAuthenticationService, AllowListAuthenticationService, AuthenticationService,

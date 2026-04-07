@@ -39,11 +39,6 @@ pub struct MlsSession {
     runtimes: Arc<RwLock<HashMap<OwnedKeyExpr, Arc<GroupRuntime>>>>,
 }
 
-pub enum MembershipServiceStatus {
-    Disabled,
-    Enabled(Arc<dyn AuthenticationService>),
-}
-
 impl MlsSession {
     /// Opens a new MLS session with the given configuration.
     ///
@@ -93,67 +88,26 @@ impl MlsSession {
     /// Other nodes should use [`declare_publisher`](Self::declare_publisher) or
     /// [`declare_subscriber`](Self::declare_subscriber) to join an existing group.
     ///
-    /// If `enable_membership_service` is [`MembershipServiceStatus::Enabled`],
-    /// this node also starts serving membership requests for the new group so
+    /// This node also starts serving membership requests for the new group so
     /// other nodes can join it.
     ///
     /// # Errors
     ///
     /// Returns an error if the group cannot be created or if starting the
     /// membership service fails.
-    #[tracing::instrument(skip(self, enable_membership_service))]
+    #[tracing::instrument(skip(self, authentication_service))]
     pub async fn enable_mls(
         &self,
         key_expr: &OwnedKeyExpr,
-        enable_membership_service: MembershipServiceStatus,
+        authentication_service: Arc<dyn AuthenticationService>,
     ) -> Result<GroupState> {
         let group = create_group(self, key_expr).await?;
         let runtime = self.insert_runtime(key_expr, group.clone()).await;
-        match enable_membership_service {
-            MembershipServiceStatus::Disabled => {}
-            MembershipServiceStatus::Enabled(authentication_service) => {
-                runtime
-                    .spawn_membership_service(self, authentication_service)
-                    .await?
-            }
-        }
-
-        Ok(group)
-    }
-
-    /// Starts a local membership service for an existing local MLS group.
-    ///
-    /// This enables the current node to manage joins, leaves, and membership
-    /// updates for `key_expr`. The group must already exist in the local
-    /// session state, either because this node created it with
-    /// [`enable_mls`](Self::enable_mls) or because it joined it earlier.
-    ///
-    /// Repeated calls are harmless: the per-group runtime only spawns the
-    /// membership worker once.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the group is not present locally or if membership
-    /// service startup fails.
-    #[tracing::instrument(skip(self, authentication_service))]
-    pub async fn enable_membership_service(
-        &self,
-        key_expr: &OwnedKeyExpr,
-        authentication_service: Arc<dyn AuthenticationService>,
-    ) -> Result<()> {
-        let runtime = self
-            .get_runtime(key_expr)
-            .await
-            .ok_or(Error::GroupNotFound(format!(
-                "Group {} not found.",
-                key_expr
-            )))?;
-
         runtime
             .spawn_membership_service(self, authentication_service)
             .await?;
 
-        Ok(())
+        Ok(group)
     }
 
     /// Removes local MLS state managed by this session for `key_expr`.

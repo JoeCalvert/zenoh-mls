@@ -4,7 +4,7 @@ use openmls::{
     group::{MlsGroupJoinConfig, StagedWelcome},
     prelude::{DeserializeBytes, MlsMessageBodyIn, MlsMessageIn, RatchetTreeIn, Welcome},
 };
-use zenoh::{key_expr::OwnedKeyExpr, sample::Locality};
+use zenoh::key_expr::OwnedKeyExpr;
 
 use crate::membership::membership_service::{JoinRequest, JoinResponse};
 use crate::transport::keyexprs::MlsKeyExpr;
@@ -100,8 +100,6 @@ pub(crate) async fn query_for_welcome(
         .inner()
         .get(mls_keyexpr.join()?)
         .payload(payload)
-        .target(zenoh::query::QueryTarget::BestMatching)
-        .allowed_destination(Locality::Remote)
         .timeout(timeout_duration)
         .await?;
 

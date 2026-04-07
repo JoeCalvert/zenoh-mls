@@ -7,6 +7,7 @@ use std::{
 use tokio::sync::mpsc;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::Directive;
+use zenoh::Config;
 use zenoh::key_expr::{KeyExpr, OwnedKeyExpr};
 use zenoh_mls::{
     AllowListAuthenticationService, AuthenticationService, MlsSession, ZenohMlsConfig,
@@ -47,8 +48,24 @@ pub fn prompt_key_expr_with_default(prompt: &str, default: &str) -> OwnedKeyExpr
 
 pub async fn open_session(identity_prompt: &str) -> (MlsSession, Vec<u8>) {
     let identity = prompt_user(identity_prompt);
+    open_session_with_identity(identity).await
+}
+
+pub async fn open_session_with_identity(identity: String) -> (MlsSession, Vec<u8>) {
+    open_session_with_config(identity, None).await
+}
+
+pub async fn open_session_with_config(
+    identity: String,
+    config_path: Option<&str>,
+) -> (MlsSession, Vec<u8>) {
     let identity_bytes = identity.into_bytes();
+    let zenoh_config = match config_path {
+        Some(path) => Config::from_file(path).expect("Failed to load Zenoh config file"),
+        None => Config::default(),
+    };
     let mls_config = ZenohMlsConfig {
+        zenoh_config,
         mls_identity: identity_bytes.clone(),
         ..Default::default()
     };

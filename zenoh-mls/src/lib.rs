@@ -14,7 +14,6 @@ mod config;
 mod error;
 mod membership;
 mod mls;
-mod transport;
 
 pub use config::{ConfigCiphersuite, ZenohMlsConfig};
 pub use error::{Error, Result};

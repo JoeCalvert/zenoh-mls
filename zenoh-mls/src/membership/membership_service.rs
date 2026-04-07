@@ -9,6 +9,7 @@
 use std::sync::Arc;
 
 use crate::error::{Error, Result};
+use crate::membership::keyexprs::MlsKeyExpr;
 use crate::membership::{decode_protocol_message, put_commit};
 use crate::mls::identity::MlsIdentity;
 use crate::{AuthenticationService, JoinContext};
@@ -27,7 +28,6 @@ use zenoh::query::Query;
 
 use crate::api::session::MlsSession;
 use crate::mls::group::GroupState;
-use crate::transport::keyexprs::MlsKeyExpr;
 
 #[derive(SerdeSerialize, Deserialize)]
 pub(crate) struct JoinRequest {

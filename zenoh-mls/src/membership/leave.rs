@@ -8,7 +8,7 @@ use openmls::prelude::tls_codec::Serialize;
 use zenoh::key_expr::OwnedKeyExpr;
 
 use crate::error::Result;
-use crate::transport::keyexprs::MlsKeyExpr;
+use crate::membership::keyexprs::MlsKeyExpr;
 use crate::{Error, MlsSession};
 
 /// Requests that the membership service remove the local member from the MLS

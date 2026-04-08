@@ -9,13 +9,13 @@
 use std::sync::Arc;
 
 use crate::error::{Error, Result};
-use crate::membership::keyexprs::MlsKeyExpr;
 use crate::membership::decode_protocol_message;
+use crate::membership::keyexprs::MlsKeyExpr;
 use crate::mls::identity::MlsIdentity;
 use crate::{AuthenticationService, JoinContext};
 use openmls::prelude::tls_codec::Serialize;
 use openmls::prelude::{
-    DeserializeBytes, KeyPackage, KeyPackageIn, LeafNodeIndex, MlsMessageOut,
+    DeserializeBytes, KeyPackage, KeyPackageIn, LeafNodeIndex, MlsMessageOut, ProcessedMessage,
     ProcessedMessageContent, ProtocolVersion, RatchetTreeIn, Sender,
 };
 use openmls_rust_crypto::OpenMlsRustCrypto;
@@ -63,7 +63,6 @@ pub(crate) enum JoinResponse {
 pub(crate) struct MembershipService {
     /// Handle for the spawned membership task.
     task_handle: JoinHandle<()>,
-    _authentication_service: Arc<dyn AuthenticationService>,
 }
 
 // MembershipService acts as a distribution service, and
@@ -190,10 +189,28 @@ impl MembershipService {
             }
         });
 
-        Ok(Self {
-            task_handle,
-            _authentication_service: authentication_service,
-        })
+        Ok(Self { task_handle })
+    }
+
+    #[tracing::instrument(skip(session, members), fields(key_expression = %key_expr))]
+    pub(crate) async fn remove_member(
+        session: &MlsSession,
+        key_expr: &OwnedKeyExpr,
+        members: &[LeafNodeIndex],
+    ) -> Result<()> {
+        let group = session
+            .get_group(key_expr)
+            .await
+            .ok_or(Error::GroupNotFound(format!(
+                "Group {} not found.",
+                key_expr
+            )))?;
+
+        Self::remove_members_and_publish(session, &group, key_expr, members).await
+    }
+
+    pub(crate) fn abort(self) {
+        self.task_handle.abort();
     }
 
     /// Handles a join request by validating the supplied key package,
@@ -207,18 +224,14 @@ impl MembershipService {
         authentication_service: &dyn AuthenticationService,
         query: Query,
     ) -> Result<()> {
-        let payload = match query.payload() {
-            Some(payload) => payload.to_bytes(),
-            None => {
-                let _ = query.reply_err("missing join payload").await;
-                return Ok(());
-            }
+        let Some(payload) = Self::payload_or_reply_err(&query, "missing join payload").await else {
+            return Ok(());
         };
 
         let join_request: JoinRequest = match postcard::from_bytes(&payload) {
             Ok(request) => request,
             Err(err) => {
-                let _ = query.reply_err(err.to_string()).await;
+                Self::reply_err(&query, err).await;
                 return Ok(());
             }
         };
@@ -230,7 +243,7 @@ impl MembershipService {
                 Ok(kp) => kp,
                 Err(err) => {
                     tracing::warn!(error = %err, "invalid key package in join request");
-                    let _ = query.reply_err(err.to_string()).await;
+                    Self::reply_err(&query, err).await;
                     return Ok(());
                 }
             };
@@ -260,7 +273,7 @@ impl MembershipService {
                 Ok(result) => result,
                 Err(e) => {
                     tracing::warn!(error = %e, "failed to add member to group");
-                    let _ = query.reply_err(e.to_string()).await;
+                    Self::reply_err(&query, e).await;
                     return Ok(());
                 }
             };
@@ -293,40 +306,30 @@ impl MembershipService {
         key_expr: &OwnedKeyExpr,
         query: Query,
     ) -> Result<()> {
-        let payload = match query.payload() {
-            Some(payload) => payload.to_bytes(),
-            None => {
-                let _ = query.reply_err("missing leave payload").await;
-                return Ok(());
-            }
+        let Some(payload) = Self::payload_or_reply_err(&query, "missing leave payload").await
+        else {
+            return Ok(());
         };
 
-        let protocol_message = match decode_protocol_message(&payload, "proposal message") {
-            Ok(message) => message,
-            Err(err) => {
-                tracing::warn!(error = %err, "invalid leave request message type");
-                let _ = query.reply_err(err.to_string()).await;
-                return Ok(());
-            }
-        };
-
-        let processed_message = match group
-            .process_message(session.provider(), protocol_message)
-            .await
-        {
-            Ok(msg) => msg,
-            Err(err) => {
-                tracing::warn!(error = %err, "failed to process leave request");
-                let _ = query.reply_err(err.to_string()).await;
-                return Ok(());
-            }
+        let Some(processed_message) = Self::process_message_or_reply_err(
+            session,
+            group,
+            &query,
+            &payload,
+            "proposal message",
+            "invalid leave request message type",
+            "failed to process leave request",
+        )
+        .await
+        else {
+            return Ok(());
         };
 
         let proposal = match processed_message.into_content() {
             ProcessedMessageContent::ProposalMessage(proposal) => proposal,
             _ => {
                 tracing::warn!("leave request did not contain a proposal message");
-                let _ = query.reply_err("expected leave proposal message").await;
+                Self::reply_err(&query, "expected leave proposal message").await;
                 return Ok(());
             }
         };
@@ -335,45 +338,21 @@ impl MembershipService {
             Sender::Member(index) => *index,
             _ => {
                 tracing::warn!("leave proposal sender was not a group member");
-                let _ = query
-                    .reply_err("expected leave proposal from a member")
-                    .await;
+                Self::reply_err(&query, "expected leave proposal from a member").await;
                 return Ok(());
             }
         };
 
-        let (commit, _welcome, _group_info) = match group
-            .remove_members(
-                session.provider(),
-                session.identity().signature_keys(),
-                &[removed],
-            )
-            .await
+        if let Err(err) =
+            Self::remove_members_and_publish(session, group, key_expr, &[removed]).await
         {
-            Ok(result) => result,
-            Err(err) => {
-                tracing::warn!(error = %err, removed = %removed, "failed to remove member from group");
-                let _ = query.reply_err(err.to_string()).await;
-                return Ok(());
-            }
-        };
-
-        if let Err(err) = group.merge_pending_commit(session.provider()).await {
-            tracing::warn!(error = %err, removed = %removed, "failed to merge pending remove commit");
-            let _ = query.reply_err(err.to_string()).await;
-            return Ok(());
-        }
-
-        if let Err(err) = crate::membership::put_commit(session.inner(), key_expr, commit).await {
-            tracing::warn!(error = %err, removed = %removed, "failed to publish remove commit");
-            let _ = query.reply_err(err.to_string()).await;
+            tracing::warn!(error = %err, removed = %removed, "failed to remove member from group");
+            Self::reply_err(&query, err).await;
             return Ok(());
         }
 
         tracing::debug!(removed = %removed, "replying to leave request with ack");
-        query
-            .reply(MlsKeyExpr::new(key_expr).leave()?, Vec::<u8>::new())
-            .await?;
+        Self::reply_ack(&query, MlsKeyExpr::new(key_expr).leave()?).await?;
         Ok(())
     }
 
@@ -387,47 +366,37 @@ impl MembershipService {
         key_expr: &OwnedKeyExpr,
         query: Query,
     ) -> Result<()> {
-        let payload = match query.payload() {
-            Some(payload) => payload.to_bytes(),
-            None => {
-                let _ = query.reply_err("missing update payload").await;
-                return Ok(());
-            }
+        let Some(payload) = Self::payload_or_reply_err(&query, "missing update payload").await
+        else {
+            return Ok(());
         };
 
-        let protocol_message = match decode_protocol_message(&payload, "commit message") {
-            Ok(message) => message,
-            Err(err) => {
-                tracing::warn!(error = %err, "invalid update request message type");
-                let _ = query.reply_err(err.to_string()).await;
-                return Ok(());
-            }
-        };
-
-        let processed_message = match group
-            .process_message(session.provider(), protocol_message)
-            .await
-        {
-            Ok(msg) => msg,
-            Err(err) => {
-                tracing::warn!(error = %err, "failed to process update request");
-                let _ = query.reply_err(err.to_string()).await;
-                return Ok(());
-            }
+        let Some(processed_message) = Self::process_message_or_reply_err(
+            session,
+            group,
+            &query,
+            &payload,
+            "commit message",
+            "invalid update request message type",
+            "failed to process update request",
+        )
+        .await
+        else {
+            return Ok(());
         };
 
         let commit = match processed_message.into_content() {
             ProcessedMessageContent::StagedCommitMessage(commit) => commit,
             _ => {
                 tracing::warn!("update request did not contain a commit message");
-                let _ = query.reply_err("expected staged commit message").await;
+                Self::reply_err(&query, "expected staged commit message").await;
                 return Ok(());
             }
         };
 
         if let Err(err) = group.merge_staged_commit(session.provider(), *commit).await {
             tracing::warn!(error = %err, "failed to merge staged update commit");
-            let _ = query.reply_err(err.to_string()).await;
+            Self::reply_err(&query, err).await;
             return Ok(());
         }
 
@@ -438,29 +407,16 @@ impl MembershipService {
             .await
         {
             tracing::warn!(error = %err, "failed to publish update commit");
-            let _ = query.reply_err(err.to_string()).await;
+            Self::reply_err(&query, err).await;
             return Ok(());
         }
 
         tracing::debug!("replying to update request with ack");
-        query
-            .reply(MlsKeyExpr::new(key_expr).update()?, Vec::<u8>::new())
-            .await?;
+        Self::reply_ack(&query, MlsKeyExpr::new(key_expr).update()?).await?;
         Ok(())
     }
 
-    /// Adds a member to the local group and generates commit/welcome messages.
-    ///
-    /// # Arguments
-    ///
-    /// * `provider` - The cryptographic backend
-    /// * `identity` - The identity of the member performing the addition
-    /// * `group` - The group to add the member to
-    /// * `key_package` - The new member's validated key package
-    ///
-    /// # Returns
-    ///
-    /// A tuple of (commit message, welcome message).
+    /// Adds a validated member to the group and merges the resulting commit.
     async fn add_to_group(
         provider: &OpenMlsRustCrypto,
         identity: &MlsIdentity,
@@ -475,20 +431,13 @@ impl MembershipService {
         Ok((commit, welcome))
     }
 
-    #[tracing::instrument(skip(session, members), fields(key_expression = %key_expr))]
-    pub(crate) async fn remove_member(
+    /// Removes members locally, merges the commit, and publishes it.
+    async fn remove_members_and_publish(
         session: &MlsSession,
+        group: &GroupState,
         key_expr: &OwnedKeyExpr,
         members: &[LeafNodeIndex],
     ) -> Result<()> {
-        let group = session
-            .get_group(key_expr)
-            .await
-            .ok_or(Error::GroupNotFound(format!(
-                "Group {} not found.",
-                key_expr
-            )))?;
-
         let (commit, _welcome, _group_info) = group
             .remove_members(
                 session.provider(),
@@ -502,27 +451,72 @@ impl MembershipService {
         Ok(())
     }
 
-    /// Deserializes and validates a key package from membership request bytes.
-    ///
-    /// # Arguments
-    ///
-    /// * `provider` - The cryptographic backend for validation
-    /// * `payload` - The Zenoh payload containing serialized key package bytes
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if deserialization or validation fails.
+    /// Deserializes and validates a key package supplied in a join request.
     fn deserialize_key_package(provider: &OpenMlsRustCrypto, payload: &[u8]) -> Result<KeyPackage> {
         let keypackage_in = KeyPackageIn::tls_deserialize_exact_bytes(payload)
             .map_err(Error::TlsDeserialization)?;
         Ok(keypackage_in.validate(provider.crypto(), ProtocolVersion::Mls10)?)
     }
 
-    pub(crate) fn abort(self) {
-        self.task_handle.abort();
+    /// Extracts the query payload or replies with a transport-level error.
+    async fn payload_or_reply_err(
+        query: &Query,
+        missing_payload_message: &'static str,
+    ) -> Option<Vec<u8>> {
+        match query.payload() {
+            Some(payload) => Some(payload.to_bytes().to_vec()),
+            None => {
+                Self::reply_err(query, missing_payload_message).await;
+                None
+            }
+        }
+    }
+
+    /// Decodes and processes a protocol message, replying on failure.
+    async fn process_message_or_reply_err(
+        session: &MlsSession,
+        group: &GroupState,
+        query: &Query,
+        payload: &[u8],
+        expected_message_type: &'static str,
+        invalid_message_log: &'static str,
+        process_error_log: &'static str,
+    ) -> Option<ProcessedMessage> {
+        let protocol_message = match decode_protocol_message(payload, expected_message_type) {
+            Ok(message) => message,
+            Err(err) => {
+                tracing::warn!(error = %err, "{invalid_message_log}");
+                Self::reply_err(query, err).await;
+                return None;
+            }
+        };
+
+        match group
+            .process_message(session.provider(), protocol_message)
+            .await
+        {
+            Ok(message) => Some(message),
+            Err(err) => {
+                tracing::warn!(error = %err, "{process_error_log}");
+                Self::reply_err(query, err).await;
+                None
+            }
+        }
+    }
+
+    /// Sends an empty successful reply to acknowledge a handled query.
+    async fn reply_ack(query: &Query, reply_key_expr: OwnedKeyExpr) -> Result<()> {
+        query.reply(reply_key_expr, Vec::<u8>::new()).await?;
+        Ok(())
+    }
+
+    /// Sends a best-effort error reply for a failed query.
+    async fn reply_err(query: &Query, err: impl ToString) {
+        let _ = query.reply_err(err.to_string()).await;
     }
 }
 
+/// Builds the authentication context used to authorize a join request.
 fn build_join_context(
     key_expr: &OwnedKeyExpr,
     key_package: &KeyPackage,

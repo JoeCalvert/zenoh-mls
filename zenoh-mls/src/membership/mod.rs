@@ -1,5 +1,6 @@
 use crate::{
-    error::{Error, Result}, membership::keyexprs::MlsKeyExpr,
+    error::{Error, Result},
+    membership::keyexprs::MlsKeyExpr,
 };
 use openmls::prelude::tls_codec::{Deserialize, Serialize};
 use openmls::prelude::{MlsMessageBodyIn, MlsMessageIn, MlsMessageOut, ProtocolMessage};
@@ -8,10 +9,10 @@ use zenoh::{Session, bytes::Encoding, key_expr::OwnedKeyExpr};
 pub(crate) mod commit_sync;
 pub(crate) mod create;
 pub(crate) mod join;
+pub(crate) mod keyexprs;
 pub(crate) mod leave;
 pub(crate) mod membership_service;
 pub(crate) mod update;
-pub(crate) mod keyexprs;
 
 /// Decodes a wire-format MLS message into a [`ProtocolMessage`].
 ///

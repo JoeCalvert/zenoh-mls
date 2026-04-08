@@ -2,15 +2,15 @@
 //!
 //! This module provides the [`MembershipService`] type, which owns the
 //! membership control queryables for a group. Join requests are received on
-//! `{key_expr}/mls/join` and leave requests on `{key_expr}/mls/leave`,
-//! translated into MLS operations by the membership service, and propagated to
-//! the rest of the group through commits.
+//! `{key_expr}/mls/join`, leave requests on `{key_expr}/mls/leave`, and update
+//! requests on `{key_expr}/mls/update`, translated into MLS operations by the
+//! membership service, and propagated to the rest of the group through commits.
 
 use std::sync::Arc;
 
 use crate::error::{Error, Result};
 use crate::membership::keyexprs::MlsKeyExpr;
-use crate::membership::{decode_protocol_message, put_commit};
+use crate::membership::decode_protocol_message;
 use crate::mls::identity::MlsIdentity;
 use crate::{AuthenticationService, JoinContext};
 use openmls::prelude::tls_codec::Serialize;
@@ -23,6 +23,7 @@ use openmls_traits::OpenMlsProvider;
 use serde::{Deserialize, Serialize as SerdeSerialize};
 use sha2::{Digest, Sha256};
 use tokio::task::JoinHandle;
+use zenoh::bytes::Encoding;
 use zenoh::key_expr::OwnedKeyExpr;
 use zenoh::query::Query;
 
@@ -43,7 +44,8 @@ pub(crate) enum JoinResponse {
 
 /// Manages group membership changes and welcome message distribution.
 ///
-/// The `MembershipService` monitors a group's join and leave queryables:
+/// The `MembershipService` monitors a group's join, leave, and update
+/// queryables:
 ///
 /// 1. `Join` requests decode the join payload, authorize it through the
 ///    configured [`AuthenticationService`], add the new member, publish the
@@ -51,6 +53,9 @@ pub(crate) enum JoinResponse {
 /// 2. `Leave` requests authenticate the leaving member, create a membership
 ///    service remove commit for that member, publish the commit, and reply
 ///    with an ack.
+/// 3. `Update` requests validate the sender's self-update commit, merge it
+///    into the membership service's group state, publish it, and reply with an
+///    ack.
 ///
 /// The service acts as a group manager. In a production
 /// deployment, this role could be centralized (single service per group) or
@@ -68,9 +73,9 @@ impl MembershipService {
     /// Spawns a new membership service for the given session and key expression.
     ///
     /// The service will:
-    /// - Declare join and leave queryables at `{key_expr}/mls/join` and
-    ///   `{key_expr}/mls/leave`
-    /// - Process join and leave requests
+    /// - Declare join, leave, and update queryables at `{key_expr}/mls/join`,
+    ///   `{key_expr}/mls/leave`, and `{key_expr}/mls/update`
+    /// - Process join, leave, and update requests
     /// - Authorize join requests with the supplied authentication service
     /// - Publish the resulting commits and welcome messages
     ///
@@ -99,7 +104,7 @@ impl MembershipService {
                 key_expr
             )))?;
 
-        tracing::debug!("declaring queryables for mls/join and mls/leave");
+        tracing::debug!("declaring queryables for mls/join, mls/leave, and mls/update");
         let join_queryable = session
             .inner()
             .declare_queryable(MlsKeyExpr::new(key_expr).join()?)
@@ -109,6 +114,12 @@ impl MembershipService {
         let leave_queryable = session
             .inner()
             .declare_queryable(MlsKeyExpr::new(key_expr).leave()?)
+            .complete(true)
+            .await?;
+
+        let update_queryable = session
+            .inner()
+            .declare_queryable(MlsKeyExpr::new(key_expr).update()?)
             .complete(true)
             .await?;
 
@@ -153,6 +164,24 @@ impl MembershipService {
                             }
                             Err(err) => {
                                 tracing::debug!(key_expression = %key_expr, error = %err, "leave queryable closed");
+                                break;
+                            }
+                        }
+                    }
+                    update_result = update_queryable.recv_async() => {
+                        match update_result {
+                            Ok(query) => {
+                                if let Err(err) = Self::handle_update_query(
+                                    &session,
+                                    &group,
+                                    &key_expr,
+                                    query,
+                                ).await {
+                                    tracing::error!(key_expression = %key_expr, error = %err, "update request failed");
+                                }
+                            }
+                            Err(err) => {
+                                tracing::debug!(key_expression = %key_expr, error = %err, "update queryable closed");
                                 break;
                             }
                         }
@@ -237,7 +266,7 @@ impl MembershipService {
             };
 
         tracing::debug!("publishing join commit");
-        put_commit(session.inner(), key_expr, commit).await?;
+        crate::membership::put_commit(session.inner(), key_expr, commit).await?;
 
         let ratchet_tree: RatchetTreeIn = group.export_ratchet_tree().await.into();
         let join_response = (welcome, ratchet_tree);
@@ -335,7 +364,7 @@ impl MembershipService {
             return Ok(());
         }
 
-        if let Err(err) = put_commit(session.inner(), key_expr, commit).await {
+        if let Err(err) = crate::membership::put_commit(session.inner(), key_expr, commit).await {
             tracing::warn!(error = %err, removed = %removed, "failed to publish remove commit");
             let _ = query.reply_err(err.to_string()).await;
             return Ok(());
@@ -344,6 +373,78 @@ impl MembershipService {
         tracing::debug!(removed = %removed, "replying to leave request with ack");
         query
             .reply(MlsKeyExpr::new(key_expr).leave()?, Vec::<u8>::new())
+            .await?;
+        Ok(())
+    }
+
+    /// Handles a self-update request by authenticating the sender's update
+    /// commit, merging it into the membership service's local group state,
+    /// publishing it to the rest of the group, and replying with an ack.
+    #[tracing::instrument(skip(session, group, query), fields(key_expression = %key_expr))]
+    async fn handle_update_query(
+        session: &MlsSession,
+        group: &GroupState,
+        key_expr: &OwnedKeyExpr,
+        query: Query,
+    ) -> Result<()> {
+        let payload = match query.payload() {
+            Some(payload) => payload.to_bytes(),
+            None => {
+                let _ = query.reply_err("missing update payload").await;
+                return Ok(());
+            }
+        };
+
+        let protocol_message = match decode_protocol_message(&payload, "commit message") {
+            Ok(message) => message,
+            Err(err) => {
+                tracing::warn!(error = %err, "invalid update request message type");
+                let _ = query.reply_err(err.to_string()).await;
+                return Ok(());
+            }
+        };
+
+        let processed_message = match group
+            .process_message(session.provider(), protocol_message)
+            .await
+        {
+            Ok(msg) => msg,
+            Err(err) => {
+                tracing::warn!(error = %err, "failed to process update request");
+                let _ = query.reply_err(err.to_string()).await;
+                return Ok(());
+            }
+        };
+
+        let commit = match processed_message.into_content() {
+            ProcessedMessageContent::StagedCommitMessage(commit) => commit,
+            _ => {
+                tracing::warn!("update request did not contain a commit message");
+                let _ = query.reply_err("expected staged commit message").await;
+                return Ok(());
+            }
+        };
+
+        if let Err(err) = group.merge_staged_commit(session.provider(), *commit).await {
+            tracing::warn!(error = %err, "failed to merge staged update commit");
+            let _ = query.reply_err(err.to_string()).await;
+            return Ok(());
+        }
+
+        if let Err(err) = session
+            .inner()
+            .put(MlsKeyExpr::new(key_expr).commits()?, payload.clone())
+            .encoding(Encoding::APPLICATION_OCTET_STREAM)
+            .await
+        {
+            tracing::warn!(error = %err, "failed to publish update commit");
+            let _ = query.reply_err(err.to_string()).await;
+            return Ok(());
+        }
+
+        tracing::debug!("replying to update request with ack");
+        query
+            .reply(MlsKeyExpr::new(key_expr).update()?, Vec::<u8>::new())
             .await?;
         Ok(())
     }
@@ -397,7 +498,7 @@ impl MembershipService {
             .await?;
 
         group.merge_pending_commit(session.provider()).await?;
-        put_commit(session.inner(), key_expr, commit).await?;
+        crate::membership::put_commit(session.inner(), key_expr, commit).await?;
         Ok(())
     }
 

@@ -1,14 +1,18 @@
 //! Client-side self-update flow for an MLS group.
 //!
-//! This module creates a local MLS self-update commit and fans it out for the rest of the group members.
+//! This module creates a local MLS self-update commit, submits it to the
+//! membership service on `{key_expr}/mls/update`, and waits for the membership
+//! service acknowledgement.
 
+use openmls::prelude::tls_codec::Serialize;
 use zenoh::key_expr::OwnedKeyExpr;
 
 use crate::error::Result;
-use crate::membership::put_commit;
+use crate::membership::keyexprs::MlsKeyExpr;
 use crate::{Error, MlsSession};
 
-/// Commits self update for MLS KeyPackage.
+/// Requests that the membership service approve and fan out a self-update
+/// commit for the local member.
 #[tracing::instrument(skip(session), fields(key_expression = %key_expr))]
 pub(crate) async fn commit_self_update(
     session: &MlsSession,
@@ -26,10 +30,27 @@ pub(crate) async fn commit_self_update(
         .self_update(session.provider(), session.identity().signature_keys())
         .await?;
 
-    group.merge_pending_commit(session.provider()).await?;
+    let commit_bytes = commit
+        .tls_serialize_detached()
+        .map_err(Error::TlsSerialization)?;
 
-    tracing::debug!("publishing self update commit");
-    put_commit(session.inner(), key_expr, commit).await?;
+    tracing::debug!("sending query to update group");
+    let replies = session
+        .inner()
+        .get(MlsKeyExpr::new(key_expr).update()?)
+        .payload(commit_bytes)
+        .await
+        .map_err(Error::ZenohGet)?;
 
-    Ok(())
+    let reply = replies.recv_async().await.map_err(Error::ZenohRecvAsync)?;
+
+    match reply.result() {
+        Ok(_) => {
+            group.merge_pending_commit(session.provider()).await?;
+            Ok(())
+        }
+        Err(err) => Err(Error::UnexpectedMessageType(format!(
+            "update request failed: {err}"
+        ))),
+    }
 }

@@ -4,7 +4,10 @@
 //! This module provides the [`CommitSync`] type, which monitors and processes
 //! MLS commits to keep the local group state synchronized.
 
-use openmls::prelude::{ProcessedMessageContent, ProtocolMessage, Sender};
+use openmls::{
+    group::{ProcessMessageError, ValidationError},
+    prelude::{ProcessedMessageContent, ProtocolMessage, Sender},
+};
 use tokio::task::JoinHandle;
 use zenoh::key_expr::OwnedKeyExpr;
 use zenoh::sample::Sample;
@@ -66,7 +69,19 @@ impl CommitSync {
         let task_handle = tokio::spawn(async move {
             while let Ok(sample) = sub.recv_async().await {
                 if let Err(e) = Self::process_commit(&session, &key_expr, &group, sample).await {
-                    tracing::error!(key_expression = %key_expr, error = %e, "failed to process commit");
+                    if matches!(
+                        e,
+                        Error::ProcessMessage(ProcessMessageError::ValidationError(
+                            ValidationError::CannotDecryptOwnMessage
+                        ))
+                    ) {
+                        tracing::debug!(
+                            key_expression = %key_expr,
+                            "ignoring approved self-update commit echoed back through commit sync"
+                        );
+                    } else {
+                        tracing::error!(key_expression = %key_expr, error = %e, "failed to process commit");
+                    }
                 }
             }
         });

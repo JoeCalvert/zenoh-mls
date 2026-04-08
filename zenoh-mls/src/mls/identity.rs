@@ -84,10 +84,12 @@ impl MlsIdentity {
         }
     }
 
+    /// Returns the signature keypair used to sign MLS messages.
     pub fn signature_keys(&self) -> &SignatureKeyPair {
         &self.signature_keys
     }
 
+    /// Returns the current key package advertised for joining this member.
     pub fn key_package(&self) -> &KeyPackage {
         self.key_package.key_package()
     }

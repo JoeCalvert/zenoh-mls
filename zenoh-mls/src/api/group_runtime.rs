@@ -100,12 +100,18 @@ impl GroupRuntime {
         &self,
         session: &MlsSession,
         authentication_service: Arc<dyn AuthenticationService>,
+        max_commit_history: usize,
     ) -> Result<()> {
         let mut worker = self.membership_service.lock().await;
         if worker.is_none() {
             *worker = Some(
-                MembershipService::spawn(session.clone(), &self.key_expr, authentication_service)
-                    .await?,
+                MembershipService::spawn(
+                    session.clone(),
+                    &self.key_expr,
+                    authentication_service,
+                    max_commit_history,
+                )
+                .await?,
             );
         }
         Ok(())

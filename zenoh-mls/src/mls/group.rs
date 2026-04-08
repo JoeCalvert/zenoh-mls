@@ -304,6 +304,7 @@ impl GroupState {
             .map(|member| member.index)
     }
 
+    /// Exports the current ratchet tree for onboarding new members.
     pub async fn export_ratchet_tree(&self) -> RatchetTree {
         let group = self.inner.read().await;
         group.export_ratchet_tree()
@@ -315,9 +316,16 @@ impl GroupState {
         group.own_leaf_index()
     }
 
+    /// Returns the leaf indices of all current group members.
     pub async fn members(&self) -> Vec<LeafNodeIndex> {
         let group = self.inner.read().await;
         group.members().map(|member| member.index).collect()
+    }
+
+    /// Returns the current MLS group epoch.
+    pub async fn epoch(&self) -> u64 {
+        let group = self.inner.read().await;
+        group.epoch().as_u64()
     }
 }
 

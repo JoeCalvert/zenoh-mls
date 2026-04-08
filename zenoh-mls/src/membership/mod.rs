@@ -40,15 +40,15 @@ pub(crate) async fn put_commit(
     session: &Session,
     key_expr: &OwnedKeyExpr,
     commit: MlsMessageOut,
-) -> Result<()> {
+) -> Result<Vec<u8>> {
     let mls_keyexpr = MlsKeyExpr::new(key_expr);
     let commit_bytes = commit
         .tls_serialize_detached()
         .map_err(Error::TlsSerialization)?;
     tracing::debug!(commit_len = commit_bytes.len(), "publishing commit");
     session
-        .put(mls_keyexpr.commits()?, commit_bytes)
+        .put(mls_keyexpr.commits()?, &commit_bytes)
         .encoding(Encoding::APPLICATION_OCTET_STREAM)
         .await?;
-    Ok(())
+    Ok(commit_bytes)
 }

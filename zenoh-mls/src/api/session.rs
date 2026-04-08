@@ -35,8 +35,13 @@ pub struct MlsSession {
     provider: Arc<OpenMlsRustCrypto>,
     identity: Arc<MlsIdentity>,
     ciphersuite: Ciphersuite,
-    join_query_timeout: std::time::Duration,
     runtimes: Arc<RwLock<HashMap<OwnedKeyExpr, Arc<GroupRuntime>>>>,
+    config: Arc<SessionConfig>,
+}
+
+struct SessionConfig {
+    join_query_timeout: std::time::Duration,
+    max_commit_history: usize,
 }
 
 impl MlsSession {
@@ -73,10 +78,13 @@ impl MlsSession {
             provider,
             identity,
             ciphersuite,
-            join_query_timeout: std::time::Duration::from_millis(u64::from(
-                config.join_query_timeout,
-            )),
             runtimes: Arc::new(RwLock::new(HashMap::new())),
+            config: Arc::new(SessionConfig {
+                join_query_timeout: std::time::Duration::from_millis(u64::from(
+                    config.join_query_timeout,
+                )),
+                max_commit_history: config.max_commit_history,
+            }),
         };
 
         Ok(session)
@@ -104,7 +112,7 @@ impl MlsSession {
         let group = create_group(self, key_expr).await?;
         let runtime = self.insert_runtime(key_expr, group.clone()).await;
         runtime
-            .spawn_membership_service(self, authentication_service)
+            .spawn_membership_service(self, authentication_service, self.config.max_commit_history)
             .await?;
 
         Ok(group)
@@ -322,7 +330,12 @@ impl MlsSession {
 
     /// Returns the welcome query timeout for this session.
     pub(crate) fn join_query_timeout(&self) -> std::time::Duration {
-        self.join_query_timeout
+        self.config.join_query_timeout
+    }
+
+    /// Returns the maximum number of commits that will be stored by the membership service.
+    pub(crate) fn max_commit_history(&self) -> usize {
+        self.config.max_commit_history
     }
 
     /// Returns the runtime currently associated with `key_expr`, if any.

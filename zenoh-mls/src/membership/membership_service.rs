@@ -12,6 +12,9 @@ use std::sync::Arc;
 use crate::error::{Error, Result};
 use crate::membership::decode_protocol_message;
 use crate::membership::keyexprs::MlsKeyExpr;
+use crate::membership::protocol::{
+    CommitHistoryRequest, CommitHistoryResponse, JoinRequest, JoinResponse,
+};
 use crate::mls::identity::MlsIdentity;
 use crate::{AuthenticationService, JoinContext};
 use openmls::prelude::tls_codec::Serialize;
@@ -21,7 +24,6 @@ use openmls::prelude::{
 };
 use openmls_rust_crypto::OpenMlsRustCrypto;
 use openmls_traits::OpenMlsProvider;
-use serde::{Deserialize, Serialize as SerdeSerialize};
 use sha2::{Digest, Sha256};
 use tokio::task::JoinHandle;
 use zenoh::bytes::Encoding;
@@ -30,34 +32,6 @@ use zenoh::query::Query;
 
 use crate::api::session::MlsSession;
 use crate::mls::group::GroupState;
-
-#[derive(SerdeSerialize, Deserialize)]
-pub(crate) struct JoinRequest {
-    pub key_package: Vec<u8>,
-    pub auth_data: Vec<u8>,
-}
-
-#[derive(SerdeSerialize, Deserialize)]
-pub(crate) enum JoinResponse {
-    Welcome(Vec<u8>),
-    Denied(String),
-}
-
-#[derive(SerdeSerialize, Deserialize)]
-struct CommitHistoryRequest {
-    current_epoch: u64,
-}
-
-#[derive(SerdeSerialize, Deserialize)]
-enum CommitHistoryResponse {
-    Commits {
-        commits: Vec<Vec<u8>>,
-    },
-    Unavailable {
-        oldest_available_epoch: u64,
-        service_epoch: u64,
-    },
-}
 
 // `epoch` is the commit message epoch. A member at epoch N needs the commit
 // tagged with epoch N to advance to epoch N + 1.

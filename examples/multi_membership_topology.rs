@@ -54,7 +54,6 @@ struct Harness {
     _pub2: &'static Node,
     sub1: &'static Node,
     sub2: &'static Node,
-    sub3: &'static Node,
     pub1_handle: MlsPublisher<'static>,
     pub2_handle: MlsPublisher<'static>,
     sub1_handle: Option<MlsSubscriber>,
@@ -98,7 +97,7 @@ async fn build_harness() -> Harness {
     let sub3_handle = Some(join_subscriber(sub3, key_expr).await);
     let pub2_handle = join_publisher(pub2, key_expr).await;
 
-    println!("Topology ready on `{}`", KEY_EXPR);
+    println!("Topology ready on `{KEY_EXPR}`");
     println!("Bootstrap complete: pub1 created the group, sub3 joined, pub2 joined");
     println!("Available commands: /join /leave /update /pubs /quit");
 
@@ -107,7 +106,6 @@ async fn build_harness() -> Harness {
         _pub2: pub2,
         sub1,
         sub2,
-        sub3,
         pub1_handle,
         pub2_handle,
         sub1_handle: None,
@@ -159,7 +157,7 @@ async fn recv_once(name: &str, subscriber: &MlsSubscriber) {
             println!("[{name}] received {}", String::from_utf8_lossy(&bytes));
         }
         Ok(other) => {
-            println!("[{name}] received non-application message: {:?}", other);
+            println!("[{name}] received non-application message: {other:?}");
         }
         Err(err) => {
             eprintln!("[{name}] receive error: {err}");
@@ -175,14 +173,14 @@ impl Harness {
         let (sub1_result, sub2_result) = join!(
             async {
                 if need_sub1 {
-                    Some(join_subscriber(&self.sub1, &self.key_expr).await)
+                    Some(join_subscriber(self.sub1, self.key_expr).await)
                 } else {
                     None
                 }
             },
             async {
                 if need_sub2 {
-                    Some(join_subscriber(&self.sub2, &self.key_expr).await)
+                    Some(join_subscriber(self.sub2, self.key_expr).await)
                 } else {
                     None
                 }
@@ -206,14 +204,14 @@ impl Harness {
         let (sub1_result, sub2_result) = join!(
             async move {
                 if let Some(subscriber) = sub1 {
-                    subscriber.undeclare().await.map(|_| true)
+                    subscriber.undeclare().await.map(|()| true)
                 } else {
                     Ok(false)
                 }
             },
             async move {
                 if let Some(subscriber) = sub2 {
-                    subscriber.undeclare().await.map(|_| true)
+                    subscriber.undeclare().await.map(|()| true)
                 } else {
                     Ok(false)
                 }
@@ -234,8 +232,8 @@ impl Harness {
 
     async fn update_end_subs(&self) {
         let (sub1_result, sub2_result) = join!(
-            self.sub1.session.update_own_key_package(&self.key_expr),
-            self.sub2.session.update_own_key_package(&self.key_expr)
+            self.sub1.session.update_own_key_package(self.key_expr),
+            self.sub2.session.update_own_key_package(self.key_expr)
         );
 
         match sub1_result {

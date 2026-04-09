@@ -8,7 +8,7 @@ use zenoh::key_expr::OwnedKeyExpr;
 
 use crate::membership::{
     keyexprs::MlsKeyExpr,
-    membership_service::{JoinRequest, JoinResponse},
+    protocol::{JoinRequest, JoinResponse},
 };
 use crate::{Error, MlsSession, Result, mls::group::GroupState};
 use openmls::prelude::tls_codec::Serialize;

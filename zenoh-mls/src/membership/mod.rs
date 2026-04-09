@@ -12,6 +12,7 @@ pub(crate) mod join;
 pub(crate) mod keyexprs;
 pub(crate) mod leave;
 pub(crate) mod membership_service;
+pub(crate) mod protocol;
 pub(crate) mod update;
 
 /// Decodes a wire-format MLS message into a [`ProtocolMessage`].

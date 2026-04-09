@@ -2,13 +2,17 @@ use std::time::Duration;
 
 use openmls::{
     group::{MlsGroupJoinConfig, StagedWelcome},
-    prelude::{DeserializeBytes, MlsMessageBodyIn, MlsMessageIn, RatchetTreeIn, Welcome},
+    prelude::{
+        DeserializeBytes, MlsMessageBodyIn, MlsMessageIn, ProcessedMessageContent, RatchetTreeIn,
+        Welcome,
+    },
 };
 use zenoh::key_expr::OwnedKeyExpr;
 
 use crate::membership::{
+    decode_protocol_message,
     keyexprs::MlsKeyExpr,
-    protocol::{JoinRequest, JoinResponse},
+    protocol::{CommitHistoryRequest, CommitHistoryResponse, JoinRequest, JoinResponse},
 };
 use crate::{Error, MlsSession, Result, mls::group::GroupState};
 use openmls::prelude::tls_codec::Serialize;
@@ -54,8 +58,7 @@ pub(crate) async fn join_group(
             get_group_from_welcome(session, key_expr, welcome, ratchet_tree).await
         }
         WelcomeQueryResult::NoGroup => Err(Error::GroupNotFound(format!(
-            "No existing group found for {}.",
-            key_expr
+            "No existing group found for {key_expr}.",
         ))),
     }
 }
@@ -118,13 +121,10 @@ pub(crate) async fn query_for_welcome(
                             <(MlsMessageIn, RatchetTreeIn)>::tls_deserialize_exact_bytes(&payload)
                                 .map_err(Error::TlsDeserialization)?;
 
-                        let welcome = match mls_message.extract() {
-                            MlsMessageBodyIn::Welcome(welcome) => welcome,
-                            _ => {
-                                return Err(Error::UnexpectedMessageType(
-                                    "Expected Welcome".to_string(),
-                                ));
-                            }
+                        let MlsMessageBodyIn::Welcome(welcome) = mls_message.extract() else {
+                            return Err(Error::UnexpectedMessageType(
+                                "Expected Welcome".to_string(),
+                            ));
                         };
 
                         return Ok(WelcomeQueryResult::Welcome(welcome, ratchet_tree));
@@ -139,9 +139,9 @@ pub(crate) async fn query_for_welcome(
                 let error_message = String::from_utf8_lossy(&error_payload);
                 let error_message = error_message.trim();
                 let message = if error_message.is_empty() {
-                    format!("Join query failed: {}", err)
+                    format!("Join query failed: {err}",)
                 } else {
-                    format!("Join query failed: {}", error_message)
+                    format!("Join query failed: {error_message}",)
                 };
 
                 return Err(Error::UnexpectedMessageType(message));
@@ -155,7 +155,8 @@ pub(crate) async fn query_for_welcome(
 /// Gets a group from a welcome message.
 ///
 /// Creates a staged welcome from the welcome message, then
-/// constructs the MLS group and stores it.
+/// constructs the MLS group and catches it up with any commits published
+/// before the welcome reply was received.
 ///
 /// # Arguments
 ///
@@ -171,9 +172,10 @@ pub(crate) async fn query_for_welcome(
 /// Returns an error if:
 /// - Staged welcome creation fails
 /// - Group construction fails
+/// - Post-welcome commit catch-up fails
 async fn get_group_from_welcome(
     session: &MlsSession,
-    _key_expr: &OwnedKeyExpr,
+    key_expr: &OwnedKeyExpr,
     welcome: Welcome,
     ratchet_tree: RatchetTreeIn,
 ) -> Result<GroupState> {
@@ -184,9 +186,138 @@ async fn get_group_from_welcome(
         Some(ratchet_tree),
     )?;
 
-    let mls_group = staged_welcome
+    let group = staged_welcome
         .into_group(session.provider())
         .map_err(Error::GroupFromStagedWelcome)?;
+    let group = GroupState::new(group)?;
 
-    GroupState::new(mls_group)
+    catch_up_after_welcome(session, key_expr, &group).await?;
+
+    Ok(group)
+}
+
+/// Queries the membership service for stored commits starting at `current_epoch`.
+///
+/// The response contains either the ordered commits required to advance the
+/// caller's group state or an `Unavailable` result if the requested history
+/// window has already been pruned.
+async fn query_commit_history(
+    session: &MlsSession,
+    key_expr: &OwnedKeyExpr,
+    current_epoch: u64,
+    timeout_duration: Duration,
+) -> Result<CommitHistoryResponse> {
+    let mls_keyexpr = MlsKeyExpr::new(key_expr);
+
+    let payload = postcard::to_stdvec(&CommitHistoryRequest { current_epoch })
+        .map_err(|err| Error::UnexpectedMessageType(err.to_string()))?;
+
+    let replies = session
+        .inner()
+        .get(mls_keyexpr.commit_history()?)
+        .payload(payload)
+        .timeout(timeout_duration)
+        .await?;
+
+    let reply = replies.recv_async().await.map_err(Error::ZenohRecvAsync)?;
+
+    match reply.result() {
+        Ok(sample) => {
+            let payload = sample.payload().to_bytes();
+            let response: CommitHistoryResponse = postcard::from_bytes(&payload)
+                .map_err(|err| Error::UnexpectedMessageType(err.to_string()))?;
+            Ok(response)
+        }
+        Err(err) => {
+            let error_payload = err.payload().to_bytes();
+            let error_message = String::from_utf8_lossy(&error_payload);
+            let error_message = error_message.trim();
+            let message = if error_message.is_empty() {
+                format!("Commit history query failed: {err}")
+            } else {
+                format!("Commit history query failed: {error_message}")
+            };
+
+            Err(Error::UnexpectedMessageType(message))
+        }
+    }
+}
+
+/// Replays any commits published before the welcome reply was processed.
+///
+/// This closes the race where a newly joined member receives a welcome for
+/// epoch `N + 1` while the group has already advanced further. The helper
+/// keeps querying stored commit history until the membership service reports
+/// that the local group is fully caught up.
+async fn catch_up_after_welcome(
+    session: &MlsSession,
+    key_expr: &OwnedKeyExpr,
+    group: &GroupState,
+) -> Result<()> {
+    loop {
+        let current_epoch = group.epoch().await;
+        let response = query_commit_history(
+            session,
+            key_expr,
+            current_epoch,
+            session.join_query_timeout(),
+        )
+        .await?;
+
+        match response {
+            CommitHistoryResponse::Commits { commits } => {
+                if commits.is_empty() {
+                    return Ok(());
+                }
+
+                replay_commits(session, group, commits).await?;
+            }
+            CommitHistoryResponse::Unavailable {
+                oldest_available_epoch,
+                service_epoch,
+            } => {
+                return Err(Error::UnexpectedMessageType(format!(
+                    "commit history unavailable for epoch {current_epoch}; oldest available epoch is {oldest_available_epoch}, service epoch is {service_epoch}"
+                )));
+            }
+        }
+    }
+}
+
+/// Applies an ordered batch of commit-history entries to the local group.
+///
+/// Every payload is expected to deserialize into an MLS commit and process as
+/// a `StagedCommitMessage`. The caller provides commits in commit-epoch order.
+async fn replay_commits(
+    session: &MlsSession,
+    group: &GroupState,
+    commits: Vec<Vec<u8>>,
+) -> Result<()> {
+    for commit_bytes in commits {
+        let protocol_message = decode_protocol_message(&commit_bytes, "commit message")?;
+        let processed_message = group
+            .process_message(session.provider(), protocol_message)
+            .await?;
+
+        match processed_message.into_content() {
+            ProcessedMessageContent::StagedCommitMessage(commit) => {
+                if commit.self_removed() {
+                    return Err(Error::UnexpectedMessageType(
+                        "post-welcome catch-up removed local member".to_string(),
+                    ));
+                }
+
+                group
+                    .merge_staged_commit(session.provider(), *commit)
+                    .await?;
+            }
+            _ => {
+                return Err(Error::UnexpectedMessageType(
+                    "Expected StagedCommitMessage".to_string(),
+                ));
+            }
+        }
+    }
+
+    Ok(())
 }

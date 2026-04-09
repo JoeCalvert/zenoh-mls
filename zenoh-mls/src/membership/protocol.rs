@@ -1,3 +1,5 @@
+//! Shared wire-format messages exchanged with the membership service.
+
 use serde::{Deserialize, Serialize as SerdeSerialize};
 
 #[derive(SerdeSerialize, Deserialize)]

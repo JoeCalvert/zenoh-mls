@@ -125,10 +125,9 @@ impl MembershipService {
         let group = session
             .get_group(key_expr)
             .await
-            .ok_or(Error::GroupNotFound(format!(
-                "Group {} not found.",
-                key_expr
-            )))?;
+            .ok_or(Error::GroupNotFound(
+                format!("Group {key_expr} not found.",),
+            ))?;
 
         tracing::debug!(
             "declaring queryables for mls/join, mls/leave, mls/update and mls/commit_history"
@@ -262,10 +261,9 @@ impl MembershipService {
         let group = session
             .get_group(key_expr)
             .await
-            .ok_or(Error::GroupNotFound(format!(
-                "Group {} not found.",
-                key_expr
-            )))?;
+            .ok_or(Error::GroupNotFound(
+                format!("Group {key_expr} not found.",),
+            ))?;
         let mut stored_commits = VecDeque::new();
 
         Self::remove_members_and_publish(
@@ -400,23 +398,19 @@ impl MembershipService {
             return Ok(());
         };
 
-        let proposal = match processed_message.into_content() {
-            ProcessedMessageContent::ProposalMessage(proposal) => proposal,
-            _ => {
-                tracing::warn!("leave request did not contain a proposal message");
-                Self::reply_err(&query, "expected leave proposal message").await;
-                return Ok(());
-            }
+        let ProcessedMessageContent::ProposalMessage(proposal) = processed_message.into_content()
+        else {
+            tracing::warn!("leave request did not contain a proposal message");
+            Self::reply_err(&query, "expected leave proposal message").await;
+            return Ok(());
         };
 
-        let removed = match proposal.sender() {
-            Sender::Member(index) => *index,
-            _ => {
-                tracing::warn!("leave proposal sender was not a group member");
-                Self::reply_err(&query, "expected leave proposal from a member").await;
-                return Ok(());
-            }
+        let Sender::Member(index) = proposal.sender() else {
+            tracing::warn!("leave proposal sender was not a group member");
+            Self::reply_err(&query, "expected leave proposal from a member").await;
+            return Ok(());
         };
+        let removed = *index;
 
         if let Err(err) = Self::remove_members_and_publish(
             session,
@@ -469,13 +463,10 @@ impl MembershipService {
             return Ok(());
         };
 
-        let commit = match processed_message.into_content() {
-            ProcessedMessageContent::StagedCommitMessage(commit) => commit,
-            _ => {
-                tracing::warn!("update request did not contain a commit message");
-                Self::reply_err(&query, "expected staged commit message").await;
-                return Ok(());
-            }
+        let ProcessedMessageContent::StagedCommitMessage(commit) = processed_message.into_content()
+        else {
+            Self::reply_err(&query, "expected staged commit message").await;
+            return Ok(());
         };
 
         if let Err(err) = group.merge_staged_commit(session.provider(), *commit).await {
@@ -621,8 +612,7 @@ impl MembershipService {
             return CommitHistoryResponse::Unavailable {
                 oldest_available_epoch: stored_commits
                     .front()
-                    .map(|commit| commit.epoch)
-                    .unwrap_or(service_epoch),
+                    .map_or(service_epoch, |commit| commit.epoch),
                 service_epoch,
             };
         }
@@ -662,12 +652,11 @@ impl MembershipService {
         query: &Query,
         missing_payload_message: &'static str,
     ) -> Option<Vec<u8>> {
-        match query.payload() {
-            Some(payload) => Some(payload.to_bytes().to_vec()),
-            None => {
-                Self::reply_err(query, missing_payload_message).await;
-                None
-            }
+        if let Some(payload) = query.payload() {
+            Some(payload.to_bytes().to_vec())
+        } else {
+            Self::reply_err(query, missing_payload_message).await;
+            None
         }
     }
 

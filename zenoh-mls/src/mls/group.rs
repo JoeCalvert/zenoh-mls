@@ -292,6 +292,14 @@ impl GroupState {
         Ok(group.merge_staged_commit(provider, commit)?)
     }
 
+    pub async fn clear_pending_commit(&self, provider: &OpenMlsRustCrypto) -> Result<()> {
+        let mut group = self.inner.write().await;
+        group
+            .clear_pending_commit(provider.storage())
+            .map_err(|e| Error::Storage(Box::new(e)))?;
+        Ok(())
+    }
+
     /// Returns the leaf node index of the member with the given identity.
     ///
     /// The identity is matched against the serialized credential content of

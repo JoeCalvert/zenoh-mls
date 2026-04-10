@@ -74,10 +74,15 @@ impl CommitSync {
                         Error::ProcessMessage(ProcessMessageError::ValidationError(
                             ValidationError::CannotDecryptOwnMessage
                         ))
+                    ) || matches!(
+                        e,
+                        Error::ProcessMessage(ProcessMessageError::ValidationError(
+                            ValidationError::WrongEpoch
+                        ))
                     ) {
                         tracing::debug!(
                             key_expression = %key_expr,
-                            "ignoring approved self-update commit echoed back through commit sync"
+                            "ignoring stale or locally echoed commit in commit sync"
                         );
                     } else {
                         tracing::error!(key_expression = %key_expr, error = %e, "failed to process commit");

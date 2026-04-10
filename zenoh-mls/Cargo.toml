@@ -11,6 +11,7 @@ openmls_basic_credential = "0.5.0"
 openmls_rust_crypto = "0.5.1"
 openmls_traits = "0.5.0"
 postcard = { version = "1.1.3", features = ["use-std"] }
+rand = "0.10.0"
 serde = { version = "1.0.228", features = ["derive"] }
 sha2 = "0.10.9"
 thiserror = "2.0.18"

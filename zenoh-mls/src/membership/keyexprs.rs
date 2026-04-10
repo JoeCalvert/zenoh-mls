@@ -2,6 +2,7 @@ use zenoh::key_expr::OwnedKeyExpr;
 
 use crate::{Error, Result};
 
+#[derive(Clone)]
 pub(crate) struct MlsKeyExpr<'a> {
     base: &'a OwnedKeyExpr,
 }

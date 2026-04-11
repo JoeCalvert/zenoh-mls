@@ -58,6 +58,8 @@ struct Harness {
     pub2_handle: MlsPublisher<'static>,
     sub1_handle: Option<MlsSubscriber>,
     sub2_handle: Option<MlsSubscriber>,
+    sub1_removed_handle: Option<MlsSubscriber>,
+    sub2_removed_handle: Option<MlsSubscriber>,
     sub3_handle: Option<MlsSubscriber>,
     key_expr: &'static zenoh::key_expr::OwnedKeyExpr,
 }
@@ -111,6 +113,8 @@ async fn build_harness() -> Harness {
         pub2_handle,
         sub1_handle: None,
         sub2_handle: None,
+        sub1_removed_handle: None,
+        sub2_removed_handle: None,
         sub3_handle,
         key_expr,
     }
@@ -190,9 +194,11 @@ impl Harness {
 
         if let Some(handle) = sub1_result {
             self.sub1_handle = Some(handle);
+            self.sub1_removed_handle = None;
         }
         if let Some(handle) = sub2_result {
             self.sub2_handle = Some(handle);
+            self.sub2_removed_handle = None;
         }
 
         println!("Concurrent join finished for sub1 and sub2");
@@ -201,6 +207,8 @@ impl Harness {
     async fn leave_end_subs(&mut self) {
         let sub1 = self.sub1_handle.take();
         let sub2 = self.sub2_handle.take();
+        self.sub1_removed_handle = None;
+        self.sub2_removed_handle = None;
 
         let (sub1_result, sub2_result) = join!(
             async move {
@@ -280,7 +288,7 @@ impl Harness {
 
         match sub1_result {
             Some(Ok(())) => {
-                self.sub1_handle = None;
+                self.sub1_removed_handle = self.sub1_handle.take();
                 println!("[sub3] removed sub1");
             }
             Some(Err(err)) => eprintln!("[sub3] remove sub1 failed: {err}"),
@@ -289,7 +297,7 @@ impl Harness {
 
         match sub2_result {
             Some(Ok(())) => {
-                self.sub2_handle = None;
+                self.sub2_removed_handle = self.sub2_handle.take();
                 println!("[pub2] removed sub2");
             }
             Some(Err(err)) => eprintln!("[pub2] remove sub2 failed: {err}"),
@@ -316,8 +324,14 @@ impl Harness {
         if let Some(subscriber) = self.sub1_handle.as_ref() {
             receivers.push(("sub1", subscriber));
         }
+        if let Some(subscriber) = self.sub1_removed_handle.as_ref() {
+            receivers.push(("sub1 removed", subscriber));
+        }
         if let Some(subscriber) = self.sub2_handle.as_ref() {
             receivers.push(("sub2", subscriber));
+        }
+        if let Some(subscriber) = self.sub2_removed_handle.as_ref() {
+            receivers.push(("sub2 removed", subscriber));
         }
         if let Some(subscriber) = self.sub3_handle.as_ref() {
             receivers.push(("sub3", subscriber));

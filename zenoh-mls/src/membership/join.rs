@@ -90,7 +90,7 @@ pub(crate) async fn query_for_welcome(
     let mls_keyexpr = MlsKeyExpr::new(key_expr);
     let key_package_bytes = session
         .identity()
-        .key_package()
+        .create_key_package(session.provider(), session.ciphersuite())?
         .tls_serialize_detached()
         .map_err(Error::TlsSerialization)?;
 
@@ -179,12 +179,14 @@ async fn get_group_from_welcome(
     welcome: Welcome,
     ratchet_tree: RatchetTreeIn,
 ) -> Result<GroupState> {
-    let staged_welcome = StagedWelcome::new_from_welcome(
+    let staged_welcome = StagedWelcome::build_from_welcome(
         session.provider(),
         &MlsGroupJoinConfig::default(),
         welcome,
-        Some(ratchet_tree),
-    )?;
+    )?
+    .with_ratchet_tree(ratchet_tree)
+    .replace_old_group()
+    .build()?;
 
     let group = staged_welcome
         .into_group(session.provider())

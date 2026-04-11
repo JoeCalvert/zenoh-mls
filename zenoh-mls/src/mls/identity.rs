@@ -93,6 +93,22 @@ impl MlsIdentity {
     pub fn key_package(&self) -> &KeyPackage {
         self.key_package.key_package()
     }
+
+    /// Creates a new key package and stores its private key material.
+    pub(crate) fn create_key_package(
+        &self,
+        provider: &OpenMlsRustCrypto,
+        ciphersuite: Ciphersuite,
+    ) -> Result<KeyPackage> {
+        let key_package = KeyPackage::builder().build(
+            ciphersuite,
+            provider,
+            &self.signature_keys,
+            self.credential_with_key(),
+        )?;
+
+        Ok(key_package.key_package().clone())
+    }
 }
 
 #[cfg(test)]

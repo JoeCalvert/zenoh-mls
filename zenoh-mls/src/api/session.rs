@@ -9,7 +9,7 @@ use crate::api::group_runtime::GroupRuntime;
 use crate::error::{Error, Result};
 use crate::membership::create::create_group;
 use crate::membership::join::join_group;
-use crate::membership::membership_service::MembershipService;
+use crate::membership::remove::request_removal;
 use crate::membership::update::commit_self_update;
 use crate::{
     AuthService, api::publisher::MlsPublisher, api::subscriber::MlsSubscriber,
@@ -296,7 +296,7 @@ impl MlsSession {
                     identity, key_expr
                 )))?;
 
-        MembershipService::remove_member(self, key_expr, &[leaf_index]).await
+        request_removal(self, key_expr, &[leaf_index]).await
     }
 
     /// Rotates this member's key package inside the local MLS group.
@@ -331,11 +331,6 @@ impl MlsSession {
     /// Returns the welcome query timeout for this session.
     pub(crate) fn join_query_timeout(&self) -> std::time::Duration {
         self.config.join_query_timeout
-    }
-
-    /// Returns the maximum number of commits that will be stored by the membership service.
-    pub(crate) fn max_commit_history(&self) -> usize {
-        self.config.max_commit_history
     }
 
     /// Returns the runtime currently associated with `key_expr`, if any.

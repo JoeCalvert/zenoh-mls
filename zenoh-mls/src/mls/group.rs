@@ -300,6 +300,12 @@ impl GroupState {
         Ok(())
     }
 
+    /// Returns whether the local group currently has a pending commit.
+    pub async fn has_pending_commit(&self) -> bool {
+        let group = self.inner.read().await;
+        group.pending_commit().is_some()
+    }
+
     /// Returns the leaf node index of the member with the given identity.
     ///
     /// The identity is matched against the serialized credential content of
@@ -310,6 +316,20 @@ impl GroupState {
             .members()
             .find(|member| member.credential.serialized_content() == identity)
             .map(|member| member.index)
+    }
+
+    /// Returns the serialized credential identity and signature key for the member at `index`.
+    pub async fn member_auth_material(&self, index: LeafNodeIndex) -> Option<(Vec<u8>, Vec<u8>)> {
+        let group = self.inner.read().await;
+        group
+            .members()
+            .find(|member| member.index == index)
+            .map(|member| {
+                (
+                    member.credential.serialized_content().to_vec(),
+                    member.signature_key,
+                )
+            })
     }
 
     /// Exports the current ratchet tree for onboarding new members.

@@ -2,8 +2,9 @@
 //!
 //! This module provides the [`MembershipService`] type, which owns the
 //! membership control queryables for a group. Join requests are received on
-//! `{key_expr}/mls/join`, leave requests on `{key_expr}/mls/leave`, and update
-//! requests on `{key_expr}/mls/update`. Commit-history requests are served from
+//! `{key_expr}/mls/join`, leave requests on `{key_expr}/mls/leave`, update
+//! requests on `{key_expr}/mls/update`, and remove requests on
+//! `{key_expr}/mls/remove`. Commit-history requests are served from
 //! `{key_expr}/mls/commit_history`. These requests are translated into MLS
 //! operations by the membership service and propagated to the rest of the group
 //! through commits when applicable.
@@ -18,11 +19,11 @@ use crate::membership::protocol::{
     CommitHistoryRequest, CommitHistoryResponse, JoinRequest, JoinResponse,
 };
 use crate::mls::identity::MlsIdentity;
-use crate::{AuthContext, AuthService};
+use crate::{AuthContext, AuthOperation, AuthService};
 use openmls::prelude::tls_codec::Serialize;
 use openmls::prelude::{
     DeserializeBytes, KeyPackage, KeyPackageIn, LeafNodeIndex, MlsMessageOut, ProcessedMessage,
-    ProcessedMessageContent, ProtocolVersion, RatchetTreeIn, Sender,
+    ProcessedMessageContent, ProtocolMessage, ProtocolVersion, RatchetTreeIn, Sender,
 };
 use openmls_rust_crypto::OpenMlsRustCrypto;
 use openmls_traits::OpenMlsProvider;
@@ -49,15 +50,20 @@ struct StoredCommit {
 /// commit-history queryables:
 ///
 /// 1. `Join` requests decode the join payload, authorize it through the
-///    configured [`AuthenticationService`], add the new member, publish the
-///    resulting commit, and return the welcome message in the query reply.
+///    configured [`AuthService`](crate::AuthService), add the new member,
+///    publish the resulting commit, and return the welcome message in the
+///    query reply.
 /// 2. `Leave` requests authenticate the leaving member, create a membership
 ///    service remove commit for that member, publish the commit, and reply
 ///    with an ack.
 /// 3. `Update` requests validate the sender's self-update commit, merge it
 ///    into the membership service's group state, publish it, and reply with an
 ///    ack.
-/// 4. `CommitHistory` requests return the stored commits needed by lagging
+/// 4. `Remove` requests validate the sender's remove commit, authorize the
+///    sender through the configured [`AuthService`](crate::AuthService), merge
+///    it into the membership service's group state, publish it, and reply with
+///    an ack.
+/// 5. `CommitHistory` requests return the stored commits needed by lagging
 ///    members to advance from a prior epoch, or report that the history is not
 ///    available.
 ///
@@ -85,6 +91,7 @@ enum MembershipOperation {
     Join(Query),
     Leave(Query),
     Update(Query),
+    Remove(Query),
     CommitHistory(Query),
 }
 
@@ -92,11 +99,12 @@ impl MembershipService {
     /// Spawns a new membership service for the given session and key expression.
     ///
     /// The service will:
-    /// - Declare join, leave, update, and commit-history queryables at
+    /// - Declare join, leave, update, remove, and commit-history queryables at
     ///   `{key_expr}/mls/join`, `{key_expr}/mls/leave`,
-    ///   `{key_expr}/mls/update`, and `{key_expr}/mls/commit_history`
-    /// - Process join, leave, update, and commit-history requests
-    /// - Authorize join requests with the supplied authentication service
+    ///   `{key_expr}/mls/update`, `{key_expr}/mls/remove`, and
+    ///   `{key_expr}/mls/commit_history`
+    /// - Process join, leave, update, remove, and commit-history requests
+    /// - Authorize join and remove requests with the supplied authentication service
     /// - Publish the resulting commits and welcome messages
     ///
     /// # Arguments
@@ -127,7 +135,7 @@ impl MembershipService {
         let mls_key_expr = MlsKeyExpr::new(key_expr);
 
         tracing::debug!(
-            "declaring queryables for mls/join, mls/leave, mls/update and mls/commit_history"
+            "declaring queryables for mls/join, mls/leave, mls/update, mls/remove and mls/commit_history"
         );
         let join_queryable = session
             .inner()
@@ -144,6 +152,12 @@ impl MembershipService {
         let update_queryable = session
             .inner()
             .declare_queryable(mls_key_expr.update()?)
+            .complete(true)
+            .await?;
+
+        let remove_queryable = session
+            .inner()
+            .declare_queryable(mls_key_expr.remove()?)
             .complete(true)
             .await?;
 
@@ -191,6 +205,15 @@ impl MembershipService {
                             }
                         }
                     }
+                    remove_result = remove_queryable.recv_async() => {
+                        match remove_result {
+                            Ok(query) => MembershipOperation::Remove(query),
+                            Err(err) => {
+                                tracing::debug!(key_expression = %key_expr, error = %err, "remove queryable closed");
+                                break;
+                            }
+                        }
+                    }
                     commit_history_result = commit_history_queryable.recv_async() => {
                         match commit_history_result {
                             Ok(query) => MembershipOperation::CommitHistory(query),
@@ -222,33 +245,6 @@ impl MembershipService {
         });
 
         Ok(Self { task_handle })
-    }
-
-    /// Removes the selected members without going through the background
-    /// queryable loop.
-    #[tracing::instrument(skip(session, members), fields(key_expression = %key_expr))]
-    pub(crate) async fn remove_member(
-        session: &MlsSession,
-        key_expr: &OwnedKeyExpr,
-        members: &[LeafNodeIndex],
-    ) -> Result<()> {
-        let group = session
-            .get_group(key_expr)
-            .await
-            .ok_or(Error::GroupNotFound(
-                format!("Group {key_expr} not found.",),
-            ))?;
-        let mut stored_commits = VecDeque::new();
-
-        Self::remove_members_and_publish(
-            session,
-            &group,
-            key_expr,
-            session.max_commit_history(),
-            &mut stored_commits,
-            members,
-        )
-        .await
     }
 
     /// Aborts the background task that serves membership queries.
@@ -391,8 +387,9 @@ impl MembershipService {
             key_expr: key_expr.clone(),
             credential_identity: credential.serialized_content().to_vec(),
             signature_key: leaf_node.signature_key().as_slice().to_vec(),
-            key_package_hash,
+            key_package_hash: Some(key_package_hash),
             auth_data: auth_data.to_vec(),
+            operation: AuthOperation::Join,
         }
     }
 
@@ -454,6 +451,7 @@ impl MembershipOperation {
             Self::Join(query) => Self::handle_join(query, ctx).await,
             Self::Leave(query) => Self::handle_leave(query, ctx).await,
             Self::Update(query) => Self::handle_update(query, ctx).await,
+            Self::Remove(query) => Self::handle_remove(query, ctx).await,
             Self::CommitHistory(query) => Self::handle_commit_history(query, ctx).await,
         }
     }
@@ -492,11 +490,7 @@ impl MembershipOperation {
             &join_request.auth_data,
         );
 
-        if let Err(err) = ctx
-            .authentication_service
-            .authenticate_join(&join_context)
-            .await
-        {
+        if let Err(err) = ctx.authentication_service.authorize(&join_context).await {
             tracing::warn!(error = %err, "join authorization failed");
             let response = postcard::to_stdvec(&JoinResponse::Denied(err.to_string()))
                 .map_err(|err| Error::UnexpectedMessageType(err.to_string()))?;
@@ -661,6 +655,173 @@ impl MembershipOperation {
         tracing::debug!("replying to update request with ack");
         query
             .reply(ctx.mls_key_expr.update()?, Vec::<u8>::new())
+            .await?;
+        Ok(())
+    }
+
+    #[tracing::instrument(skip(ctx, query), fields(key_expression = %ctx.key_expr))]
+    async fn handle_remove(query: Query, ctx: &mut OperationContext<'_>) -> Result<()> {
+        let Some(payload) =
+            MembershipService::payload_or_reply_err(&query, "missing remove payload").await
+        else {
+            return Ok(());
+        };
+
+        let protocol_message = match decode_protocol_message(&payload, "commit message") {
+            Ok(message) => message,
+            Err(err) => {
+                tracing::warn!(error = %err, "invalid remove request message type");
+                let _ = query.reply_err(err.to_string()).await;
+                return Ok(());
+            }
+        };
+
+        let own_leaf_index = ctx.group.own_leaf_index().await;
+        if let ProtocolMessage::PublicMessage(ref public_message) = protocol_message
+            && public_message.sender() == &Sender::Member(own_leaf_index)
+        {
+            return Self::handle_local_remove(query, ctx, payload).await;
+        }
+
+        let processed_message = match ctx
+            .group
+            .process_message(ctx.session.provider(), protocol_message)
+            .await
+        {
+            Ok(message) => message,
+            Err(err) => {
+                if ctx.group.has_pending_commit().await {
+                    tracing::debug!(
+                        error = %err,
+                        "falling back to local pending remove commit"
+                    );
+                    return Self::handle_local_remove(query, ctx, payload).await;
+                }
+
+                tracing::warn!(error = %err, "failed to process remove request");
+                let _ = query.reply_err(err.to_string()).await;
+                return Ok(());
+            }
+        };
+
+        let Sender::Member(sender_index) = processed_message.sender() else {
+            tracing::warn!("remove request sender was not a group member");
+            let _ = query
+                .reply_err("expected remove request from a member".to_string())
+                .await;
+            return Ok(());
+        };
+        let sender_index = *sender_index;
+
+        let Some((credential_identity, signature_key)) =
+            ctx.group.member_auth_material(sender_index).await
+        else {
+            tracing::warn!(sender = %sender_index, "remove request sender was not found");
+            let _ = query
+                .reply_err("remove request sender was not found".to_string())
+                .await;
+            return Ok(());
+        };
+
+        let remove_context = AuthContext {
+            key_expr: ctx.key_expr.clone(),
+            credential_identity,
+            signature_key,
+            key_package_hash: None,
+            auth_data: Vec::new(),
+            operation: AuthOperation::Remove,
+        };
+
+        if let Err(err) = ctx.authentication_service.authorize(&remove_context).await {
+            tracing::warn!(error = %err, "remove authorization failed");
+            let _ = query.reply_err(err.to_string()).await;
+            return Ok(());
+        }
+
+        let ProcessedMessageContent::StagedCommitMessage(commit) = processed_message.into_content()
+        else {
+            let _ = query
+                .reply_err("expected staged commit message".to_string())
+                .await;
+            return Ok(());
+        };
+
+        if let Err(err) = ctx
+            .group
+            .merge_staged_commit(ctx.session.provider(), *commit)
+            .await
+        {
+            tracing::warn!(error = %err, "failed to merge staged remove commit");
+            let _ = query.reply_err(err.to_string()).await;
+            return Ok(());
+        }
+
+        if let Err(err) = ctx
+            .session
+            .inner()
+            .put(ctx.mls_key_expr.commits()?, payload.clone())
+            .encoding(Encoding::APPLICATION_OCTET_STREAM)
+            .await
+        {
+            tracing::warn!(error = %err, "failed to publish remove commit");
+            let _ = query.reply_err(err.to_string()).await;
+            return Ok(());
+        }
+        MembershipService::record_commit(ctx.stored_commits, ctx.max_commit_history, &payload)?;
+
+        tracing::debug!("replying to remove request with ack");
+        query
+            .reply(ctx.mls_key_expr.remove()?, Vec::<u8>::new())
+            .await?;
+        Ok(())
+    }
+
+    async fn handle_local_remove(
+        query: Query,
+        ctx: &mut OperationContext<'_>,
+        payload: Vec<u8>,
+    ) -> Result<()> {
+        let own_leaf_index = ctx.group.own_leaf_index().await;
+        let Some((credential_identity, signature_key)) =
+            ctx.group.member_auth_material(own_leaf_index).await
+        else {
+            let _ = query
+                .reply_err("remove request sender was not found".to_string())
+                .await;
+            return Ok(());
+        };
+
+        let remove_context = AuthContext {
+            key_expr: ctx.key_expr.clone(),
+            credential_identity,
+            signature_key,
+            key_package_hash: None,
+            auth_data: Vec::new(),
+            operation: AuthOperation::Remove,
+        };
+
+        if let Err(err) = ctx.authentication_service.authorize(&remove_context).await {
+            tracing::warn!(error = %err, "remove authorization failed");
+            let _ = query.reply_err(err.to_string()).await;
+            return Ok(());
+        }
+
+        if let Err(err) = ctx
+            .session
+            .inner()
+            .put(ctx.mls_key_expr.commits()?, payload.clone())
+            .encoding(Encoding::APPLICATION_OCTET_STREAM)
+            .await
+        {
+            tracing::warn!(error = %err, "failed to publish remove commit");
+            let _ = query.reply_err(err.to_string()).await;
+            return Ok(());
+        }
+        MembershipService::record_commit(ctx.stored_commits, ctx.max_commit_history, &payload)?;
+
+        tracing::debug!("replying to local remove request with ack");
+        query
+            .reply(ctx.mls_key_expr.remove()?, Vec::<u8>::new())
             .await?;
         Ok(())
     }

@@ -32,6 +32,7 @@ async fn main() {
     println!("\nJoined MLS group and subscribed to: {}", key_expr);
     println!("Waiting for messages...");
     println!("Type /update to rotate your MLS key package");
+    println!("Type /remove <identity> to remove a group member");
     println!("Type /leave to leave the MLS group and exit");
     println!("Use Ctrl+C to exit without leaving explicitly\n");
 
@@ -77,6 +78,13 @@ async fn main() {
                         match session.update_own_key_package(&key_expr).await {
                             Ok(()) => println!("Updated own key package."),
                             Err(err) => eprintln!("Failed to update own key package: {}", err),
+                        }
+                    }
+                    Some(command) if command.starts_with("/remove ") => {
+                        let identity = command.trim_start_matches("/remove ").trim();
+                        match session.remove_member(&key_expr, identity.as_bytes()).await {
+                            Ok(()) => println!("Removed member: {}", identity),
+                            Err(err) => eprintln!("Failed to remove member {identity}: {err}"),
                         }
                     }
                     Some(command) if !command.is_empty() => {

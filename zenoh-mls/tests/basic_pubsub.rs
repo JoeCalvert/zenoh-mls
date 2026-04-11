@@ -1,7 +1,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use zenoh::key_expr::OwnedKeyExpr;
-use zenoh_mls::{AllowListAuthService, MlsSession, ZenohMlsConfig};
+use zenoh_mls::{AllowListAuthService, AuthOperation, MlsSession, ZenohMlsConfig};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn test_basic_pubsub_with_joining_subscribers() {
@@ -12,9 +12,9 @@ async fn test_basic_pubsub_with_joining_subscribers() {
     let auth_service = Arc::new(AllowListAuthService::new(HashMap::from([(
         key_expr.clone(),
         vec![
-            publisher_identity.to_vec(),
-            subscriber1_identity.to_vec(),
-            subscriber2_identity.to_vec(),
+            (publisher_identity.to_vec(), AuthOperation::Join),
+            (subscriber1_identity.to_vec(), AuthOperation::Join),
+            (subscriber2_identity.to_vec(), AuthOperation::Join),
         ],
     )])));
 
@@ -111,4 +111,87 @@ async fn test_basic_pubsub_with_joining_subscribers() {
         _ => panic!("Expected application message"),
     };
     assert_eq!(&plaintext3_sub2[..], b"message3");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn test_authorized_member_can_remove_member() {
+    let key_expr: OwnedKeyExpr = "test/remove/data".parse().unwrap();
+    let publisher_identity = b"publisher-remove";
+    let subscriber1_identity = b"subscriber1-remove";
+    let subscriber2_identity = b"subscriber2-remove";
+    let auth_service = Arc::new(AllowListAuthService::new(HashMap::from([(
+        key_expr.clone(),
+        vec![
+            (publisher_identity.to_vec(), AuthOperation::Join),
+            (subscriber1_identity.to_vec(), AuthOperation::Join),
+            (subscriber2_identity.to_vec(), AuthOperation::Join),
+            (subscriber2_identity.to_vec(), AuthOperation::Remove),
+        ],
+    )])));
+
+    let publisher_session = MlsSession::open(ZenohMlsConfig {
+        mls_identity: publisher_identity.to_vec(),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+
+    publisher_session
+        .enable_mls(&key_expr, auth_service.clone())
+        .await
+        .unwrap();
+
+    let publisher = publisher_session
+        .declare_publisher(&key_expr, publisher_identity.to_vec())
+        .await
+        .unwrap();
+
+    let subscriber1_session = MlsSession::open(ZenohMlsConfig {
+        mls_identity: subscriber1_identity.to_vec(),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+
+    let _subscriber1 = subscriber1_session
+        .declare_subscriber(&key_expr, subscriber1_identity.to_vec())
+        .await
+        .unwrap();
+
+    let subscriber2_session = MlsSession::open(ZenohMlsConfig {
+        mls_identity: subscriber2_identity.to_vec(),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+
+    let subscriber2 = subscriber2_session
+        .declare_subscriber(&key_expr, subscriber2_identity.to_vec())
+        .await
+        .unwrap();
+
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+
+    subscriber2_session
+        .remove_member(&key_expr, subscriber1_identity)
+        .await
+        .unwrap();
+
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+
+    assert!(
+        subscriber1_session
+            .update_own_key_package(&key_expr)
+            .await
+            .is_err()
+    );
+
+    publisher.put(b"message-after-remove").await.unwrap();
+
+    let content = subscriber2.recv_async().await.unwrap();
+    let plaintext = match content {
+        openmls::prelude::ProcessedMessageContent::ApplicationMessage(msg) => msg.into_bytes(),
+        _ => panic!("Expected application message"),
+    };
+    assert_eq!(&plaintext[..], b"message-after-remove");
 }

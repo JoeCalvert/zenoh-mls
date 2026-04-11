@@ -40,6 +40,7 @@ async fn main() {
     println!("\nJoined MLS group on: {}", key_expr);
     println!("Type messages to send");
     println!("Use /update to rotate your MLS key package");
+    println!("Use /remove <identity> to remove a group member");
     println!("Use /leave to leave the MLS group and exit");
     println!("Use an empty line to exit without leaving explicitly\n");
 
@@ -72,6 +73,13 @@ async fn main() {
             match session.update_own_key_package(&key_expr).await {
                 Ok(()) => println!("Updated own key package."),
                 Err(err) => eprintln!("Failed to update own key package: {}", err),
+            }
+            continue;
+        }
+        if let Some(identity) = message.strip_prefix("/remove ") {
+            match session.remove_member(&key_expr, identity.as_bytes()).await {
+                Ok(()) => println!("Removed member: {}", identity),
+                Err(err) => eprintln!("Failed to remove member {identity}: {err}"),
             }
             continue;
         }

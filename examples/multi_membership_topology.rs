@@ -7,6 +7,7 @@
 //! - `/join`: concurrently join `sub1` and `sub2`
 //! - `/leave`: concurrently leave `sub1` and `sub2`
 //! - `/update`: concurrently update `sub1` and `sub2`
+//! - `/remove`: concurrently remove `sub1` from `sub3` and `sub2` from `pub2`
 //! - `/pubs`: concurrently publish `testmsg1` from `pub1` and `testmsg2` from `pub2`
 //! - `/quit`: exit
 
@@ -49,9 +50,10 @@ struct Node {
 
 struct Harness {
     _pub1: &'static Node,
-    _pub2: &'static Node,
+    pub2: &'static Node,
     sub1: &'static Node,
     sub2: &'static Node,
+    sub3: &'static Node,
     pub1_handle: MlsPublisher<'static>,
     pub2_handle: MlsPublisher<'static>,
     sub1_handle: Option<MlsSubscriber>,
@@ -97,13 +99,14 @@ async fn build_harness() -> Harness {
 
     println!("Topology ready on `{KEY_EXPR}`");
     println!("Bootstrap complete: pub1 created the group, sub3 joined, pub2 joined");
-    println!("Available commands: /join /leave /update /pubs /quit");
+    println!("Available commands: /join /leave /update /remove /pubs /quit");
 
     Harness {
         _pub1: pub1,
-        _pub2: pub2,
+        pub2,
         sub1,
         sub2,
+        sub3,
         pub1_handle,
         pub2_handle,
         sub1_handle: None,
@@ -244,6 +247,56 @@ impl Harness {
         }
     }
 
+    async fn remove_end_subs(&mut self) {
+        let remove_sub1 = self.sub1_handle.is_some();
+        let remove_sub2 = self.sub2_handle.is_some();
+
+        let (sub1_result, sub2_result) = join!(
+            async {
+                if remove_sub1 {
+                    Some(
+                        self.sub3
+                            .session
+                            .remove_member(self.key_expr, self.sub1.name.as_bytes())
+                            .await,
+                    )
+                } else {
+                    None
+                }
+            },
+            async {
+                if remove_sub2 {
+                    Some(
+                        self.pub2
+                            .session
+                            .remove_member(self.key_expr, self.sub2.name.as_bytes())
+                            .await,
+                    )
+                } else {
+                    None
+                }
+            }
+        );
+
+        match sub1_result {
+            Some(Ok(())) => {
+                self.sub1_handle = None;
+                println!("[sub3] removed sub1");
+            }
+            Some(Err(err)) => eprintln!("[sub3] remove sub1 failed: {err}"),
+            None => println!("[sub1] already absent"),
+        }
+
+        match sub2_result {
+            Some(Ok(())) => {
+                self.sub2_handle = None;
+                println!("[pub2] removed sub2");
+            }
+            Some(Err(err)) => eprintln!("[pub2] remove sub2 failed: {err}"),
+            None => println!("[sub2] already absent"),
+        }
+    }
+
     async fn concurrent_publish(&self) {
         let (pub1_result, pub2_result) = join!(
             self.pub1_handle.put("testmsg1"),
@@ -288,6 +341,7 @@ async fn main() {
             "/join" => harness.join_all_subs().await,
             "/leave" => harness.leave_end_subs().await,
             "/update" => harness.update_end_subs().await,
+            "/remove" => harness.remove_end_subs().await,
             "/pubs" => harness.concurrent_publish().await,
             "/quit" => break,
             "" => {}

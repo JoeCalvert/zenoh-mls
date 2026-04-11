@@ -1,9 +1,9 @@
-//! Simplified single-membership-service topology example.
+//! Concurrent pub/sub and group operation example.
 //!
-//! This example hardcodes the following Zenoh topology through config files:
+//! This example starts five Zenoh nodes in one process using config files:
 //! `sub1 -- pub1(membership service) -- sub3 -- pub2 -- sub2`
 //!
-//! It starts all five nodes inside one process and exposes a small command set:
+//! It exposes a small command set:
 //! - `/join`: concurrently join `sub1` and `sub2`
 //! - `/leave`: concurrently leave `sub1` and `sub2`
 //! - `/update`: concurrently update `sub1` and `sub2`
@@ -20,7 +20,7 @@ use tokio::join;
 use util::{init_tracing, prompt_user};
 use zenoh_mls::{AllowAllAuthService, AuthService, MlsPublisher, MlsSession, MlsSubscriber};
 
-const KEY_EXPR: &str = "test/multi-membership";
+const KEY_EXPR: &str = "test/concurrent-pubsub";
 const PUB1_CONFIG: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../examples/topology/pub1.json5"
@@ -48,24 +48,19 @@ struct Node {
     session: &'static MlsSession,
 }
 
-struct Harness {
-    _pub1: &'static Node,
+struct Example {
     pub2: &'static Node,
     sub1: &'static Node,
     sub2: &'static Node,
     sub3: &'static Node,
-    pub1_handle: MlsPublisher<'static>,
-    pub2_handle: MlsPublisher<'static>,
-    sub1_handle: Option<MlsSubscriber>,
-    sub2_handle: Option<MlsSubscriber>,
-    sub1_removed_handle: Option<MlsSubscriber>,
-    sub2_removed_handle: Option<MlsSubscriber>,
-    sub3_handle: Option<MlsSubscriber>,
+    pub1_publisher: MlsPublisher<'static>,
+    pub2_publisher: MlsPublisher<'static>,
+    sub1_subscriber: Option<MlsSubscriber>,
+    sub2_subscriber: Option<MlsSubscriber>,
+    removed_sub1_subscriber: Option<MlsSubscriber>,
+    removed_sub2_subscriber: Option<MlsSubscriber>,
+    sub3_subscriber: Option<MlsSubscriber>,
     key_expr: &'static zenoh::key_expr::OwnedKeyExpr,
-}
-
-fn build_auth_service(_key_expr: &zenoh::key_expr::OwnedKeyExpr) -> Arc<dyn AuthService> {
-    Arc::new(AllowAllAuthService)
 }
 
 async fn open_node(name: &'static str, config_path: &str) -> Node {
@@ -74,13 +69,13 @@ async fn open_node(name: &'static str, config_path: &str) -> Node {
     Node { name, session }
 }
 
-async fn build_harness() -> Harness {
+async fn build_example() -> Example {
     let key_expr = Box::leak(Box::new(
         KEY_EXPR
             .parse()
             .expect("hardcoded key expression must be valid"),
     ));
-    let auth_service = build_auth_service(key_expr);
+    let auth_service: Arc<dyn AuthService> = Arc::new(AllowAllAuthService);
 
     // Bootstrap order matters:
     // pub1 creates the group, sub3 joins to bridge pub1<->pub2, then pub2 joins.
@@ -95,27 +90,26 @@ async fn build_harness() -> Harness {
         .await
         .expect("pub1 failed to create group");
 
-    let pub1_handle = join_publisher(pub1, key_expr).await;
-    let sub3_handle = Some(join_subscriber(sub3, key_expr).await);
-    let pub2_handle = join_publisher(pub2, key_expr).await;
+    let pub1_publisher = join_publisher(pub1, key_expr).await;
+    let sub3_subscriber = Some(join_subscriber(sub3, key_expr).await);
+    let pub2_publisher = join_publisher(pub2, key_expr).await;
 
-    println!("Topology ready on `{KEY_EXPR}`");
+    println!("Concurrent pub/sub ready on `{KEY_EXPR}`");
     println!("Bootstrap complete: pub1 created the group, sub3 joined, pub2 joined");
     println!("Available commands: /join /leave /update /remove /pubs /quit");
 
-    Harness {
-        _pub1: pub1,
+    Example {
         pub2,
         sub1,
         sub2,
         sub3,
-        pub1_handle,
-        pub2_handle,
-        sub1_handle: None,
-        sub2_handle: None,
-        sub1_removed_handle: None,
-        sub2_removed_handle: None,
-        sub3_handle,
+        pub1_publisher,
+        pub2_publisher,
+        sub1_subscriber: None,
+        sub2_subscriber: None,
+        removed_sub1_subscriber: None,
+        removed_sub2_subscriber: None,
+        sub3_subscriber,
         key_expr,
     }
 }
@@ -170,10 +164,10 @@ async fn recv_once(name: &str, subscriber: &MlsSubscriber) {
     }
 }
 
-impl Harness {
-    async fn join_all_subs(&mut self) {
-        let need_sub1 = self.sub1_handle.is_none();
-        let need_sub2 = self.sub2_handle.is_none();
+impl Example {
+    async fn join_end_subscribers(&mut self) {
+        let need_sub1 = self.sub1_subscriber.is_none();
+        let need_sub2 = self.sub2_subscriber.is_none();
 
         let (sub1_result, sub2_result) = join!(
             async {
@@ -193,22 +187,22 @@ impl Harness {
         );
 
         if let Some(handle) = sub1_result {
-            self.sub1_handle = Some(handle);
-            self.sub1_removed_handle = None;
+            self.sub1_subscriber = Some(handle);
+            self.removed_sub1_subscriber = None;
         }
         if let Some(handle) = sub2_result {
-            self.sub2_handle = Some(handle);
-            self.sub2_removed_handle = None;
+            self.sub2_subscriber = Some(handle);
+            self.removed_sub2_subscriber = None;
         }
 
         println!("Concurrent join finished for sub1 and sub2");
     }
 
-    async fn leave_end_subs(&mut self) {
-        let sub1 = self.sub1_handle.take();
-        let sub2 = self.sub2_handle.take();
-        self.sub1_removed_handle = None;
-        self.sub2_removed_handle = None;
+    async fn leave_end_subscribers(&mut self) {
+        let sub1 = self.sub1_subscriber.take();
+        let sub2 = self.sub2_subscriber.take();
+        self.removed_sub1_subscriber = None;
+        self.removed_sub2_subscriber = None;
 
         let (sub1_result, sub2_result) = join!(
             async move {
@@ -227,37 +221,32 @@ impl Harness {
             }
         );
 
-        match sub1_result {
-            Ok(true) => println!("[sub1] left"),
-            Ok(false) => println!("[sub1] already absent"),
-            Err(err) => eprintln!("[sub1] leave failed: {err}"),
-        }
-        match sub2_result {
-            Ok(true) => println!("[sub2] left"),
-            Ok(false) => println!("[sub2] already absent"),
-            Err(err) => eprintln!("[sub2] leave failed: {err}"),
+        for (name, result) in [("sub1", sub1_result), ("sub2", sub2_result)] {
+            match result {
+                Ok(true) => println!("[{name}] left"),
+                Ok(false) => println!("[{name}] already absent"),
+                Err(err) => eprintln!("[{name}] leave failed: {err}"),
+            }
         }
     }
 
-    async fn update_end_subs(&self) {
+    async fn update_end_subscribers(&self) {
         let (sub1_result, sub2_result) = join!(
             self.sub1.session.update_own_key_package(self.key_expr),
             self.sub2.session.update_own_key_package(self.key_expr)
         );
 
-        match sub1_result {
-            Ok(()) => println!("[sub1] updated"),
-            Err(err) => eprintln!("[sub1] update failed: {err}"),
-        }
-        match sub2_result {
-            Ok(()) => println!("[sub2] updated"),
-            Err(err) => eprintln!("[sub2] update failed: {err}"),
+        for (name, result) in [("sub1", sub1_result), ("sub2", sub2_result)] {
+            match result {
+                Ok(()) => println!("[{name}] updated"),
+                Err(err) => eprintln!("[{name}] update failed: {err}"),
+            }
         }
     }
 
-    async fn remove_end_subs(&mut self) {
-        let remove_sub1 = self.sub1_handle.is_some();
-        let remove_sub2 = self.sub2_handle.is_some();
+    async fn remove_end_subscribers(&mut self) {
+        let remove_sub1 = self.sub1_subscriber.is_some();
+        let remove_sub2 = self.sub2_subscriber.is_some();
 
         let (sub1_result, sub2_result) = join!(
             async {
@@ -288,7 +277,7 @@ impl Harness {
 
         match sub1_result {
             Some(Ok(())) => {
-                self.sub1_removed_handle = self.sub1_handle.take();
+                self.removed_sub1_subscriber = self.sub1_subscriber.take();
                 println!("[sub3] removed sub1");
             }
             Some(Err(err)) => eprintln!("[sub3] remove sub1 failed: {err}"),
@@ -297,7 +286,7 @@ impl Harness {
 
         match sub2_result {
             Some(Ok(())) => {
-                self.sub2_removed_handle = self.sub2_handle.take();
+                self.removed_sub2_subscriber = self.sub2_subscriber.take();
                 println!("[pub2] removed sub2");
             }
             Some(Err(err)) => eprintln!("[pub2] remove sub2 failed: {err}"),
@@ -307,39 +296,31 @@ impl Harness {
 
     async fn concurrent_publish(&self) {
         let (pub1_result, pub2_result) = join!(
-            self.pub1_handle.put("testmsg1"),
-            self.pub2_handle.put("testmsg2")
+            self.pub1_publisher.put("testmsg1"),
+            self.pub2_publisher.put("testmsg2")
         );
 
-        match pub1_result {
-            Ok(()) => println!("[pub1] published testmsg1"),
-            Err(err) => eprintln!("[pub1] publish failed: {err}"),
-        }
-        match pub2_result {
-            Ok(()) => println!("[pub2] published testmsg2"),
-            Err(err) => eprintln!("[pub2] publish failed: {err}"),
-        }
-
-        let mut receivers = Vec::new();
-        if let Some(subscriber) = self.sub1_handle.as_ref() {
-            receivers.push(("sub1", subscriber));
-        }
-        if let Some(subscriber) = self.sub1_removed_handle.as_ref() {
-            receivers.push(("sub1 removed", subscriber));
-        }
-        if let Some(subscriber) = self.sub2_handle.as_ref() {
-            receivers.push(("sub2", subscriber));
-        }
-        if let Some(subscriber) = self.sub2_removed_handle.as_ref() {
-            receivers.push(("sub2 removed", subscriber));
-        }
-        if let Some(subscriber) = self.sub3_handle.as_ref() {
-            receivers.push(("sub3", subscriber));
+        for (name, message, result) in [
+            ("pub1", "testmsg1", pub1_result),
+            ("pub2", "testmsg2", pub2_result),
+        ] {
+            match result {
+                Ok(()) => println!("[{name}] published {message}"),
+                Err(err) => eprintln!("[{name}] publish failed: {err}"),
+            }
         }
 
-        for (name, subscriber) in receivers {
-            recv_once(name, subscriber).await;
-            recv_once(name, subscriber).await;
+        for (name, subscriber) in [
+            ("sub1", self.sub1_subscriber.as_ref()),
+            ("sub1 removed", self.removed_sub1_subscriber.as_ref()),
+            ("sub2", self.sub2_subscriber.as_ref()),
+            ("sub2 removed", self.removed_sub2_subscriber.as_ref()),
+            ("sub3", self.sub3_subscriber.as_ref()),
+        ] {
+            if let Some(subscriber) = subscriber {
+                recv_once(name, subscriber).await;
+                recv_once(name, subscriber).await;
+            }
         }
     }
 }
@@ -347,16 +328,16 @@ impl Harness {
 #[tokio::main]
 async fn main() {
     init_tracing();
-    let mut harness = build_harness().await;
+    let mut example = build_example().await;
 
     loop {
         let command = prompt_user("> ");
         match command.as_str() {
-            "/join" => harness.join_all_subs().await,
-            "/leave" => harness.leave_end_subs().await,
-            "/update" => harness.update_end_subs().await,
-            "/remove" => harness.remove_end_subs().await,
-            "/pubs" => harness.concurrent_publish().await,
+            "/join" => example.join_end_subscribers().await,
+            "/leave" => example.leave_end_subscribers().await,
+            "/update" => example.update_end_subscribers().await,
+            "/remove" => example.remove_end_subscribers().await,
+            "/pubs" => example.concurrent_publish().await,
             "/quit" => break,
             "" => {}
             other => println!("Unknown command: {other}"),

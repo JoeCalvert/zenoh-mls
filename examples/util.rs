@@ -30,6 +30,7 @@ pub fn prompt_user(prompt: &str) -> String {
     input.trim().to_string()
 }
 
+#[allow(dead_code)]
 pub fn prompt_key_expr_with_default(prompt: &str, default: &str) -> OwnedKeyExpr {
     let key_expr_str = prompt_user(prompt);
     let key_expr = if key_expr_str.is_empty() {
@@ -44,11 +45,13 @@ pub fn prompt_key_expr_with_default(prompt: &str, default: &str) -> OwnedKeyExpr
         .into()
 }
 
+#[allow(dead_code)]
 pub async fn open_session(identity_prompt: &str) -> (MlsSession, Vec<u8>) {
     let identity = prompt_user(identity_prompt);
     open_session_with_identity(identity).await
 }
 
+#[allow(dead_code)]
 pub async fn open_session_with_identity(identity: String) -> (MlsSession, Vec<u8>) {
     open_session_with_config(identity, None).await
 }

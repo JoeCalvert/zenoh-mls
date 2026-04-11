@@ -32,5 +32,5 @@ name = "sub"
 path = "../examples/sub.rs"
 
 [[example]]
-name = "multi_membership_topology"
-path = "../examples/multi_membership_topology.rs"
+name = "concurrent_pubsub"
+path = "../examples/concurrent_pubsub.rs"

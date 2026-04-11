@@ -4,11 +4,10 @@
 //! membership service on `{key_expr}/mls/leave`, and waits for the membership
 //! service acknowledgement.
 
-use openmls::prelude::tls_codec::Serialize;
 use zenoh::key_expr::OwnedKeyExpr;
 
 use crate::error::Result;
-use crate::membership::keyexprs::MlsKeyExpr;
+use crate::membership::{keyexprs::MlsKeyExpr, retry_pending_proposal};
 use crate::{Error, MlsSession};
 
 /// Requests that the membership service remove the local member from the MLS
@@ -23,28 +22,22 @@ pub(crate) async fn request_leave(session: &MlsSession, key_expr: &OwnedKeyExpr)
             key_expr
         )))?;
 
-    let leave = group
-        .leave_group(session.provider(), session.identity().signature_keys())
-        .await?;
-
-    let leave_bytes = leave
-        .tls_serialize_detached()
-        .map_err(Error::TlsSerialization)?;
-
-    tracing::debug!("sending query to leave group");
-    let replies = session
-        .inner()
-        .get(MlsKeyExpr::new(key_expr).leave()?)
-        .payload(leave_bytes)
-        .await
-        .map_err(Error::ZenohGet)?;
-
-    let reply = replies.recv_async().await.map_err(Error::ZenohRecvAsync)?;
-
-    match reply.result() {
-        Ok(_) => Ok(()),
-        Err(err) => Err(Error::UnexpectedMessageType(format!(
-            "leave request failed: {err}"
-        ))),
-    }
+    let group_for_proposal = group.clone();
+    let session_for_proposal = session.clone();
+    retry_pending_proposal(
+        session,
+        &group,
+        MlsKeyExpr::new(key_expr).leave()?,
+        "leave",
+        move || {
+            let group = group_for_proposal.clone();
+            let session = session_for_proposal.clone();
+            Box::pin(async move {
+                group
+                    .leave_group(session.provider(), session.identity().signature_keys())
+                    .await
+            })
+        },
+    )
+    .await
 }

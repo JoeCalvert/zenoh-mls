@@ -300,6 +300,15 @@ impl GroupState {
         Ok(())
     }
 
+    /// Clears queued proposals from the local group and provider storage.
+    pub async fn clear_pending_proposals(&self, provider: &OpenMlsRustCrypto) -> Result<()> {
+        let mut group = self.inner.write().await;
+        group
+            .clear_pending_proposals(provider.storage())
+            .map_err(|e| Error::Storage(Box::new(e)))?;
+        Ok(())
+    }
+
     /// Returns whether the local group currently has a pending commit.
     pub async fn has_pending_commit(&self) -> bool {
         let group = self.inner.read().await;

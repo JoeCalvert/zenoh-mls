@@ -13,6 +13,12 @@ use zenoh::{Session, bytes::Encoding, key_expr::OwnedKeyExpr};
 const NUM_RETRIES: usize = 3;
 const BASE_DELAY: u64 = 50;
 
+#[derive(Clone, Copy)]
+enum PendingState {
+    Commit,
+    Proposal,
+}
+
 pub(crate) mod create;
 
 pub(crate) mod join;
@@ -51,7 +57,50 @@ pub(crate) async fn retry_pending_commit<F>(
     group: &GroupState,
     endpoint: OwnedKeyExpr,
     operation_name: &'static str,
-    mut create_commit: F,
+    create_commit: F,
+) -> Result<()>
+where
+    F: FnMut() -> Pin<Box<dyn Future<Output = Result<MlsMessageOut>>>>,
+{
+    retry_membership_request(
+        session,
+        group,
+        endpoint,
+        operation_name,
+        PendingState::Commit,
+        create_commit,
+    )
+    .await
+}
+
+pub(crate) async fn retry_pending_proposal<F>(
+    session: &MlsSession,
+    group: &GroupState,
+    endpoint: OwnedKeyExpr,
+    operation_name: &'static str,
+    create_proposal: F,
+) -> Result<()>
+where
+    F: FnMut() -> Pin<Box<dyn Future<Output = Result<MlsMessageOut>>>>,
+{
+    retry_membership_request(
+        session,
+        group,
+        endpoint,
+        operation_name,
+        PendingState::Proposal,
+        create_proposal,
+    )
+    .await
+}
+
+async fn retry_membership_request<F>(
+    session: &MlsSession,
+    group: &GroupState,
+    endpoint: OwnedKeyExpr,
+    operation_name: &'static str,
+    pending_state: PendingState,
+    mut create_message: F,
 ) -> Result<()>
 where
     F: FnMut() -> Pin<Box<dyn Future<Output = Result<MlsMessageOut>>>>,
@@ -60,24 +109,27 @@ where
 
     for i in 0..NUM_RETRIES {
         let attempt = i + 1;
-        let commit = create_commit().await?;
-        let commit_bytes = commit
+        let message = create_message().await?;
+        let message_bytes = message
             .tls_serialize_detached()
             .map_err(Error::TlsSerialization)?;
 
-        match send_membership_request(session, endpoint.clone(), commit_bytes, operation_name).await
+        match send_membership_request(session, endpoint.clone(), message_bytes, operation_name)
+            .await
         {
             Ok(()) => {
-                group.merge_pending_commit(session.provider()).await?;
+                if let PendingState::Commit = pending_state {
+                    group.merge_pending_commit(session.provider()).await?;
+                }
                 tracing::info!("{operation_name} attempt {attempt} completed successfully");
                 return Ok(());
             }
             Err(err) => {
                 tracing::debug!(
-                    "{operation_name} attempt {attempt} failed: {err}, clearing pending commit and retrying..."
+                    "{operation_name} attempt {attempt} failed: {err}, clearing pending MLS state and retrying..."
                 );
                 last_err = Some(err);
-                clear_and_backoff(group, session, i).await?;
+                clear_and_backoff(group, session, pending_state, i).await?;
             }
         }
     }
@@ -88,14 +140,14 @@ where
 async fn send_membership_request(
     session: &MlsSession,
     endpoint: OwnedKeyExpr,
-    commit_bytes: Vec<u8>,
+    payload: Vec<u8>,
     operation_name: &'static str,
 ) -> Result<()> {
     tracing::debug!("sending query to {operation_name} group");
     let replies = session
         .inner()
         .get(endpoint)
-        .payload(commit_bytes)
+        .payload(payload)
         .await
         .map_err(Error::ZenohGet)?;
 
@@ -109,8 +161,16 @@ async fn send_membership_request(
     }
 }
 
-async fn clear_and_backoff(group: &GroupState, session: &MlsSession, attempt: usize) -> Result<()> {
-    group.clear_pending_commit(session.provider()).await?;
+async fn clear_and_backoff(
+    group: &GroupState,
+    session: &MlsSession,
+    pending_state: PendingState,
+    attempt: usize,
+) -> Result<()> {
+    match pending_state {
+        PendingState::Commit => group.clear_pending_commit(session.provider()).await?,
+        PendingState::Proposal => group.clear_pending_proposals(session.provider()).await?,
+    }
 
     if attempt + 1 < NUM_RETRIES {
         tokio::time::sleep(Duration::from_millis(

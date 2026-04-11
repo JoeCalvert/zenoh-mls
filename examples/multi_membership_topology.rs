@@ -17,9 +17,7 @@ use std::{sync::Arc, time::Duration};
 use openmls::prelude::ProcessedMessageContent;
 use tokio::join;
 use util::{init_tracing, prompt_user};
-use zenoh_mls::{
-    AllowAllAuthenticationService, AuthenticationService, MlsPublisher, MlsSession, MlsSubscriber,
-};
+use zenoh_mls::{AllowAllAuthService, AuthService, MlsPublisher, MlsSession, MlsSubscriber};
 
 const KEY_EXPR: &str = "test/multi-membership";
 const PUB1_CONFIG: &str = concat!(
@@ -62,8 +60,8 @@ struct Harness {
     key_expr: &'static zenoh::key_expr::OwnedKeyExpr,
 }
 
-fn build_auth_service(_key_expr: &zenoh::key_expr::OwnedKeyExpr) -> Arc<dyn AuthenticationService> {
-    Arc::new(AllowAllAuthenticationService)
+fn build_auth_service(_key_expr: &zenoh::key_expr::OwnedKeyExpr) -> Arc<dyn AuthService> {
+    Arc::new(AllowAllAuthService)
 }
 
 async fn open_node(name: &'static str, config_path: &str) -> Node {

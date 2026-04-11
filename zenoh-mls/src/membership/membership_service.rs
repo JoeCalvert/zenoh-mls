@@ -18,7 +18,7 @@ use crate::membership::protocol::{
     CommitHistoryRequest, CommitHistoryResponse, JoinRequest, JoinResponse,
 };
 use crate::mls::identity::MlsIdentity;
-use crate::{AuthenticationService, JoinContext};
+use crate::{AuthContext, AuthService};
 use openmls::prelude::tls_codec::Serialize;
 use openmls::prelude::{
     DeserializeBytes, KeyPackage, KeyPackageIn, LeafNodeIndex, MlsMessageOut, ProcessedMessage,
@@ -75,7 +75,7 @@ struct OperationContext<'a> {
     group: &'a GroupState,
     key_expr: &'a OwnedKeyExpr,
     mls_key_expr: MlsKeyExpr<'a>,
-    authentication_service: &'a dyn AuthenticationService,
+    authentication_service: &'a dyn AuthService,
     max_commit_history: usize,
     stored_commits: &'a mut VecDeque<StoredCommit>,
 }
@@ -113,7 +113,7 @@ impl MembershipService {
     pub async fn spawn(
         session: MlsSession,
         key_expr: &OwnedKeyExpr,
-        authentication_service: Arc<dyn AuthenticationService>,
+        authentication_service: Arc<dyn AuthService>,
         max_commit_history: usize,
     ) -> Result<Self> {
         tracing::debug!("spawning membership service...");
@@ -381,13 +381,13 @@ impl MembershipService {
         key_package: &KeyPackage,
         key_package_bytes: &[u8],
         auth_data: &[u8],
-    ) -> JoinContext {
+    ) -> AuthContext {
         let leaf_node = key_package.leaf_node();
         let credential = leaf_node.credential();
 
         let key_package_hash: [u8; 32] = Sha256::digest(key_package_bytes).into();
 
-        JoinContext {
+        AuthContext {
             key_expr: key_expr.clone(),
             credential_identity: credential.serialized_content().to_vec(),
             signature_key: leaf_node.signature_key().as_slice().to_vec(),
@@ -459,7 +459,9 @@ impl MembershipOperation {
     }
     #[tracing::instrument(skip(ctx, query), fields(key_expression = %ctx.key_expr))]
     async fn handle_join(query: Query, ctx: &mut OperationContext<'_>) -> Result<()> {
-        let Some(payload) = MembershipService::payload_or_reply_err(&query, "missing join payload").await else {
+        let Some(payload) =
+            MembershipService::payload_or_reply_err(&query, "missing join payload").await
+        else {
             return Ok(());
         };
 
@@ -520,7 +522,7 @@ impl MembershipOperation {
 
         tracing::debug!("publishing join commit");
         let commit_bytes =
-        crate::membership::put_commit(ctx.session.inner(), ctx.key_expr, commit).await?;
+            crate::membership::put_commit(ctx.session.inner(), ctx.key_expr, commit).await?;
         MembershipService::record_commit(
             ctx.stored_commits,
             ctx.max_commit_history,
@@ -543,7 +545,8 @@ impl MembershipOperation {
 
     #[tracing::instrument(skip(ctx, query), fields(key_expression = %ctx.key_expr))]
     async fn handle_leave(query: Query, ctx: &mut OperationContext<'_>) -> Result<()> {
-        let Some(payload) = MembershipService::payload_or_reply_err(&query, "missing leave payload").await
+        let Some(payload) =
+            MembershipService::payload_or_reply_err(&query, "missing leave payload").await
         else {
             return Ok(());
         };
@@ -596,13 +599,16 @@ impl MembershipOperation {
         }
 
         tracing::debug!(removed = %removed, "replying to leave request with ack");
-        query.reply(ctx.mls_key_expr.leave()?, Vec::<u8>::new()).await?;
+        query
+            .reply(ctx.mls_key_expr.leave()?, Vec::<u8>::new())
+            .await?;
         Ok(())
     }
 
     #[tracing::instrument(skip(ctx, query), fields(key_expression = %ctx.key_expr))]
     async fn handle_update(query: Query, ctx: &mut OperationContext<'_>) -> Result<()> {
-        let Some(payload) = MembershipService::payload_or_reply_err(&query, "missing update payload").await
+        let Some(payload) =
+            MembershipService::payload_or_reply_err(&query, "missing update payload").await
         else {
             return Ok(());
         };
@@ -653,7 +659,9 @@ impl MembershipOperation {
         MembershipService::record_commit(ctx.stored_commits, ctx.max_commit_history, &payload)?;
 
         tracing::debug!("replying to update request with ack");
-        query.reply(ctx.mls_key_expr.update()?, Vec::<u8>::new()).await?;
+        query
+            .reply(ctx.mls_key_expr.update()?, Vec::<u8>::new())
+            .await?;
         Ok(())
     }
 

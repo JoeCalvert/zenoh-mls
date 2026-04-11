@@ -23,7 +23,4 @@ pub use error::{Error, Result};
 pub use api::publisher::MlsPublisher;
 pub use api::session::MlsSession;
 pub use api::subscriber::MlsSubscriber;
-pub use auth::{
-    AllowAllAuthenticationService, AllowListAuthenticationService, AuthenticationService,
-    JoinContext,
-};
+pub use auth::{AllowAllAuthService, AllowListAuthService, AuthContext, AuthService};

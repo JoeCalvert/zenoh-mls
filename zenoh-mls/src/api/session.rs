@@ -12,7 +12,7 @@ use crate::membership::join::join_group;
 use crate::membership::membership_service::MembershipService;
 use crate::membership::update::commit_self_update;
 use crate::{
-    AuthenticationService, api::publisher::MlsPublisher, api::subscriber::MlsSubscriber,
+    AuthService, api::publisher::MlsPublisher, api::subscriber::MlsSubscriber,
     config::ZenohMlsConfig, mls::group::GroupState, mls::identity::MlsIdentity,
 };
 use openmls::prelude::Ciphersuite;
@@ -107,7 +107,7 @@ impl MlsSession {
     pub async fn enable_mls(
         &self,
         key_expr: &OwnedKeyExpr,
-        authentication_service: Arc<dyn AuthenticationService>,
+        authentication_service: Arc<dyn AuthService>,
     ) -> Result<GroupState> {
         let group = create_group(self, key_expr).await?;
         let runtime = self.insert_runtime(key_expr, group.clone()).await;

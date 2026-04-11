@@ -9,9 +9,7 @@ use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::Directive;
 use zenoh::Config;
 use zenoh::key_expr::{KeyExpr, OwnedKeyExpr};
-use zenoh_mls::{
-    AllowListAuthenticationService, AuthenticationService, MlsSession, ZenohMlsConfig,
-};
+use zenoh_mls::{AllowListAuthService, AuthService, MlsSession, ZenohMlsConfig};
 
 pub fn init_tracing() {
     // Disable admin logs to ignore noisy errors on leave
@@ -78,11 +76,11 @@ pub async fn open_session_with_config(
 }
 
 #[allow(dead_code)]
-pub fn build_auth_service() -> Arc<dyn AuthenticationService> {
+pub fn build_auth_service() -> Arc<dyn AuthService> {
     // let auth_service = Arc::new(zenoh_mls::AllowAllAuthenticationService);
 
     let key_expr: OwnedKeyExpr = "test".parse().expect("Invalid default key expression");
-    let mut auth_service = AllowListAuthenticationService::new(HashMap::new());
+    let mut auth_service = AllowListAuthService::new(HashMap::new());
     auth_service.insert(
         key_expr,
         vec![

@@ -8,7 +8,7 @@ use zenoh::key_expr::OwnedKeyExpr;
 /// The membership service builds this from the requested key expression, the
 /// joining member's MLS `KeyPackage`, and the opaque authentication payload
 /// supplied by the joiner.
-pub struct JoinContext {
+pub struct AuthContext {
     /// MLS-enabled key expression the device wants to join.
     pub key_expr: OwnedKeyExpr,
     /// Serialized MLS credential identity extracted from the joiner's leaf node.
@@ -21,14 +21,19 @@ pub struct JoinContext {
     pub auth_data: Vec<u8>,
 }
 
+pub enum AuthOperation {
+    Join,
+    Remove,
+}
+
 /// Application hook for authorizing MLS joins.
 ///
 /// Implementations can validate `auth_data`, consult a device registry, enforce
 /// per-topic policy, or call an external identity service.
-pub trait AuthenticationService: Send + Sync {
+pub trait AuthService: Send + Sync {
     fn authenticate_join<'a>(
         &'a self,
-        context: &'a JoinContext,
+        context: &'a AuthContext,
     ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
 }
 
@@ -38,12 +43,12 @@ fn format_auth_data(auth_data: &[u8]) -> String {
 
 /// An authentication service that accepts every join request.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct AllowAllAuthenticationService;
+pub struct AllowAllAuthService;
 
-impl AuthenticationService for AllowAllAuthenticationService {
+impl AuthService for AllowAllAuthService {
     fn authenticate_join<'a>(
         &'a self,
-        _context: &'a JoinContext,
+        _context: &'a AuthContext,
     ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
         Box::pin(async { Ok(()) })
     }
@@ -51,11 +56,11 @@ impl AuthenticationService for AllowAllAuthenticationService {
 
 /// An authentication service that admits only configured auth data per key expression.
 #[derive(Debug, Default, Clone)]
-pub struct AllowListAuthenticationService {
+pub struct AllowListAuthService {
     allowed: HashMap<OwnedKeyExpr, Vec<Vec<u8>>>,
 }
 
-impl AllowListAuthenticationService {
+impl AllowListAuthService {
     pub fn new(allowed: HashMap<OwnedKeyExpr, Vec<Vec<u8>>>) -> Self {
         Self { allowed }
     }
@@ -65,10 +70,10 @@ impl AllowListAuthenticationService {
     }
 }
 
-impl AuthenticationService for AllowListAuthenticationService {
+impl AuthService for AllowListAuthService {
     fn authenticate_join<'a>(
         &'a self,
-        context: &'a JoinContext,
+        context: &'a AuthContext,
     ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
         Box::pin(async move {
             let allowed = self.allowed.get(&context.key_expr).ok_or_else(|| {

@@ -1,7 +1,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use zenoh::key_expr::OwnedKeyExpr;
-use zenoh_mls::{AllowListAuthenticationService, MlsSession, ZenohMlsConfig};
+use zenoh_mls::{AllowListAuthService, MlsSession, ZenohMlsConfig};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn test_basic_pubsub_with_joining_subscribers() {
@@ -9,7 +9,7 @@ async fn test_basic_pubsub_with_joining_subscribers() {
     let publisher_identity = b"publisher";
     let subscriber1_identity = b"subscriber1";
     let subscriber2_identity = b"subscriber2";
-    let auth_service = Arc::new(AllowListAuthenticationService::new(HashMap::from([(
+    let auth_service = Arc::new(AllowListAuthService::new(HashMap::from([(
         key_expr.clone(),
         vec![
             publisher_identity.to_vec(),

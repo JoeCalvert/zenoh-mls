@@ -9,7 +9,7 @@ use tokio::sync::Mutex;
 use zenoh::key_expr::OwnedKeyExpr;
 
 use crate::{
-    AuthenticationService, MlsSession,
+    AuthService, MlsSession,
     error::Result,
     membership::{
         commit_sync::CommitSync, leave::request_leave, membership_service::MembershipService,
@@ -99,7 +99,7 @@ impl GroupRuntime {
     pub(crate) async fn spawn_membership_service(
         &self,
         session: &MlsSession,
-        authentication_service: Arc<dyn AuthenticationService>,
+        authentication_service: Arc<dyn AuthService>,
         max_commit_history: usize,
     ) -> Result<()> {
         let mut worker = self.membership_service.lock().await;

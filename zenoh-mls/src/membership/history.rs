@@ -143,8 +143,8 @@ mod tests {
     use openmls_rust_crypto::OpenMlsRustCrypto;
 
     use super::*;
-    use crate::config::ConfigCiphersuite;
     use crate::mls::identity::MlsIdentity;
+    use openmls::prelude::Ciphersuite;
 
     fn stored_message(epoch: u64, payload: &[u8]) -> StoredMessage {
         StoredMessage {
@@ -221,20 +221,20 @@ mod tests {
         let creator = MlsIdentity::new(
             &provider,
             b"creator",
-            ConfigCiphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519.into(),
+            Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519,
         )
         .unwrap();
         let joiner = MlsIdentity::new(
             &provider,
             b"joiner",
-            ConfigCiphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519.into(),
+            Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519,
         )
         .unwrap();
         let group = GroupState::new(
             GroupState::create(
                 &provider,
                 &creator,
-                ConfigCiphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519.into(),
+                Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519,
             )
             .unwrap(),
         )

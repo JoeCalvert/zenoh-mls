@@ -27,8 +27,6 @@ use crate::{
     mls::group::GroupState,
 };
 
-const BATCH_GRACE_PERIOD: Duration = Duration::from_millis(10);
-
 enum BatchCommand {
     Membership {
         query: Query,
@@ -97,6 +95,8 @@ impl MembershipBatch {
         key_expr: OwnedKeyExpr,
         authentication_service: Arc<dyn AuthService>,
         max_commit_history: usize,
+        batch_grace_period: Duration,
+        max_batch_size: usize,
     ) -> Result<Self> {
         let (sender, receiver) = mpsc::channel(64);
         let membership_key_expr = MlsKeyExpr::new(&key_expr).membership()?;
@@ -107,6 +107,8 @@ impl MembershipBatch {
             authentication_service,
             commit_history: CommitHistory::new(max_commit_history),
             receiver,
+            batch_grace_period,
+            max_batch_size: max_batch_size.max(1),
         };
 
         let task_handle = tokio::spawn(worker.run());
@@ -165,6 +167,8 @@ struct BatchWorker {
     authentication_service: Arc<dyn AuthService>,
     commit_history: CommitHistory,
     receiver: mpsc::Receiver<BatchCommand>,
+    batch_grace_period: Duration,
+    max_batch_size: usize,
 }
 
 impl BatchWorker {
@@ -184,9 +188,16 @@ impl BatchWorker {
         match command {
             BatchCommand::Membership { query, request } => {
                 let mut commands = VecDeque::from([BatchCommand::Membership { query, request }]);
-                tokio::time::sleep(BATCH_GRACE_PERIOD).await;
+                let mut membership_commands = 1;
+                tokio::time::sleep(self.batch_grace_period).await;
 
-                while let Ok(command) = self.receiver.try_recv() {
+                while membership_commands < self.max_batch_size {
+                    let Ok(command) = self.receiver.try_recv() else {
+                        break;
+                    };
+                    if matches!(command, BatchCommand::Membership { .. }) {
+                        membership_commands += 1;
+                    }
                     commands.push_back(command);
                 }
 

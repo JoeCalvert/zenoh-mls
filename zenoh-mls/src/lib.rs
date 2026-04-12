@@ -15,8 +15,9 @@ mod error;
 mod membership;
 mod mls;
 
-pub use config::{ConfigCiphersuite, ZenohMlsConfig};
+pub use config::ZenohMlsConfig;
 pub use error::{Error, Result};
+pub use openmls::prelude::Ciphersuite;
 
 // The goal of the public API of zenoh-mls is to be transparent
 // with respect to Zenoh original APIs.

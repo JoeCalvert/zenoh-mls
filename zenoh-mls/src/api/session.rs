@@ -36,40 +36,28 @@ use zenoh::{
 #[derive(Clone)]
 pub struct MlsSession {
     inner: Arc<Session>,
-    provider: Arc<OpenMlsRustCrypto>,
     identity: Arc<MlsIdentity>,
-    ciphersuite: Ciphersuite,
+    provider: Arc<OpenMlsRustCrypto>,
     runtimes: Arc<RwLock<HashMap<OwnedKeyExpr, Arc<GroupRuntime>>>>,
     config: Arc<SessionConfig>,
 }
 
 struct SessionConfig {
+    ciphersuite: Ciphersuite,
     join_query_timeout: std::time::Duration,
     max_commit_history: usize,
+    batch_grace_period: std::time::Duration,
+    max_batch_size: usize,
 }
 
 impl MlsSession {
-    /// Opens a new MLS session with the given configuration.
-    ///
-    /// This creates:
-    /// - A Zenoh session from the provided config
-    /// - A default cryptographic provider (openmls_rust_crypto)
-    /// - An MLS identity from the config's identity bytes
-    ///
-    /// # Arguments
-    ///
-    /// * `config` - Configuration including Zenoh settings and identity
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if:
-    /// - Zenoh session fails to open
-    /// - Identity creation fails
+    /// Creates an `MlsSession` and opens an underlying Zenoh session with a given configuration.
     #[tracing::instrument(skip(config))]
     pub async fn open(config: ZenohMlsConfig) -> Result<Self> {
         tracing::debug!("opening session");
-        let ciphersuite: Ciphersuite = config.ciphersuite.into();
         let session = zenoh::open(config.zenoh_config).await?;
+        let ciphersuite = config.ciphersuite;
+
         let provider = Arc::new(OpenMlsRustCrypto::default());
         let identity = Arc::new(MlsIdentity::new(
             provider.as_ref(),
@@ -77,36 +65,36 @@ impl MlsSession {
             ciphersuite,
         )?);
 
-        let session = Self {
+        let mls_session = Self {
             inner: Arc::new(session),
-            provider,
             identity,
-            ciphersuite,
+            provider,
             runtimes: Arc::new(RwLock::new(HashMap::new())),
             config: Arc::new(SessionConfig {
+                ciphersuite: config.ciphersuite,
                 join_query_timeout: std::time::Duration::from_millis(u64::from(
                     config.join_query_timeout,
                 )),
                 max_commit_history: config.max_commit_history,
+                batch_grace_period: std::time::Duration::from_millis(u64::from(
+                    config.batch_grace_period,
+                )),
+                max_batch_size: config.max_batch_size.max(1),
             }),
         };
 
-        Ok(session)
+        Ok(mls_session)
     }
 
     /// Creates a new MLS group for `key_expr`.
     ///
-    /// Call this on the node that is creating the group for the first time.
+    /// Enabling MLS is part of the bootstrap process of zenoh-mls,
+    /// and it should performed by a trusted admin on the node that
+    /// will hold the membership service that will manage all the MLS
+    /// group operations.
+    ///
     /// Other nodes should use [`declare_publisher`](Self::declare_publisher) or
     /// [`declare_subscriber`](Self::declare_subscriber) to join an existing group.
-    ///
-    /// This node also starts serving membership requests for the new group so
-    /// other nodes can join it.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the group cannot be created or if starting the
-    /// membership service fails.
     #[tracing::instrument(skip(self, authentication_service))]
     pub async fn enable_mls(
         &self,
@@ -116,7 +104,13 @@ impl MlsSession {
         let group = create_group(self, key_expr).await?;
         let runtime = self.insert_runtime(key_expr, group.clone()).await;
         runtime
-            .spawn_membership_service(self, authentication_service, self.config.max_commit_history)
+            .spawn_membership_service(
+                self,
+                authentication_service,
+                self.config.max_commit_history,
+                self.config.batch_grace_period,
+                self.config.max_batch_size,
+            )
             .await?;
 
         Ok(group)
@@ -347,7 +341,7 @@ impl MlsSession {
 
     /// Returns the configured ciphersuite for this session.
     pub(crate) fn ciphersuite(&self) -> Ciphersuite {
-        self.ciphersuite
+        self.config.ciphersuite
     }
 
     /// Returns the welcome query timeout for this session.

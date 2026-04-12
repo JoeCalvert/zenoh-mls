@@ -7,6 +7,7 @@
 //! operations are queued briefly and then committed in a single MLS commit.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::task::JoinHandle;
 use zenoh::key_expr::OwnedKeyExpr;
@@ -78,6 +79,8 @@ impl MembershipService {
         key_expr: &OwnedKeyExpr,
         authentication_service: Arc<dyn AuthService>,
         max_commit_history: usize,
+        batch_grace_period: Duration,
+        max_batch_size: usize,
     ) -> Result<Self> {
         tracing::debug!("spawning membership service...");
         let group = session
@@ -110,6 +113,8 @@ impl MembershipService {
             key_expr.clone(),
             authentication_service.clone(),
             max_commit_history,
+            batch_grace_period,
+            max_batch_size,
         )?;
         let batch_sender = batch.sender();
 

@@ -4,6 +4,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
+use std::time::Duration;
 
 use tokio::sync::Mutex;
 use zenoh::handlers::fifo;
@@ -106,6 +107,8 @@ impl GroupRuntime {
         session: &MlsSession,
         authentication_service: Arc<dyn AuthService>,
         max_commit_history: usize,
+        batch_grace_period: Duration,
+        max_batch_size: usize,
     ) -> Result<()> {
         let mut worker = self.membership_service.lock().await;
         if worker.is_none() {
@@ -115,6 +118,8 @@ impl GroupRuntime {
                     &self.key_expr,
                     authentication_service,
                     max_commit_history,
+                    batch_grace_period,
+                    max_batch_size,
                 )
                 .await?,
             );

@@ -9,12 +9,9 @@ use openmls::{
 };
 use zenoh::key_expr::OwnedKeyExpr;
 
-use crate::membership::{
+use crate::membership::protocol::{
+    CommitHistoryRequest, CommitHistoryResponse, MembershipRequest, MembershipResponse, MlsKeyExpr,
     decode_protocol_message,
-    protocol::{
-        CommitHistoryRequest, CommitHistoryResponse, MembershipRequest, MembershipResponse,
-        MlsKeyExpr,
-    },
 };
 use crate::{Error, MlsSession, Result, mls::group::GroupState};
 use openmls::prelude::tls_codec::Serialize;

@@ -11,7 +11,7 @@ use crate::{
     MlsSession,
     error::{Error, Result},
     membership::protocol::MembershipRequest,
-    membership::retry_pending_commit,
+    membership::retry::retry_pending_commit,
 };
 
 /// Requests that the membership service authorize and fan out a remove commit.

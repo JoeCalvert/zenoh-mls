@@ -7,7 +7,7 @@
 use zenoh::key_expr::OwnedKeyExpr;
 
 use crate::error::Result;
-use crate::membership::{protocol::MembershipRequest, retry_pending_proposal};
+use crate::membership::{protocol::MembershipRequest, retry::retry_pending_proposal};
 use crate::{Error, MlsSession};
 
 /// Requests that the membership service remove the local member from the MLS

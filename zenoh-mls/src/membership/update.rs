@@ -8,7 +8,7 @@ use zenoh::key_expr::OwnedKeyExpr;
 
 use crate::error::Result;
 use crate::membership::protocol::MembershipRequest;
-use crate::membership::retry_pending_commit;
+use crate::membership::retry::retry_pending_commit;
 use crate::{Error, MlsSession};
 
 /// Requests that the membership service approve and fan out a self-update

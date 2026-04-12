@@ -10,7 +10,7 @@ use zenoh::{handlers::fifo, pubsub::Subscriber, sample::Sample};
 
 use crate::api::{group_runtime::GroupRuntime, session::MlsSession};
 use crate::error::{Error, Result};
-use crate::membership::decode_protocol_message;
+use crate::membership::protocol::decode_protocol_message;
 
 /// An encrypted subscriber for an MLS group.
 ///

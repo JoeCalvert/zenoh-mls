@@ -1,6 +1,7 @@
 //! Shared wire-format messages exchanged with the membership service.
 
 use crate::error::{Error, Result};
+use openmls::prelude::{MlsMessageIn, ProtocolMessage, tls_codec::Deserialize as _};
 use serde::{Deserialize, Serialize as SerdeSerialize};
 use zenoh::key_expr::OwnedKeyExpr;
 
@@ -100,4 +101,14 @@ impl<'a> MlsKeyExpr<'a> {
     pub(crate) fn membership(&self) -> Result<OwnedKeyExpr> {
         self.mls_endpoint(MEMBERSHIP)
     }
+}
+
+/// Decodes a wire-format MLS message into a [`ProtocolMessage`].
+///
+/// Callers at the transport boundary use this before handing the message to
+/// [`GroupState`](crate::mls::group::GroupState) for processing.
+pub(crate) fn decode_protocol_message(payload: &[u8]) -> Result<ProtocolMessage> {
+    let message =
+        MlsMessageIn::tls_deserialize_exact(payload).map_err(Error::TlsDeserialization)?;
+    ProtocolMessage::try_from(message).map_err(Error::ProtocolMessage)
 }

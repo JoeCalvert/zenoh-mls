@@ -14,8 +14,7 @@ use zenoh::sample::Sample;
 
 use crate::api::session::MlsSession;
 use crate::error::{Error, Result};
-use crate::membership::decode_protocol_message;
-use crate::membership::protocol::MlsKeyExpr;
+use crate::membership::protocol::{MlsKeyExpr, decode_protocol_message};
 use crate::mls::group::GroupState;
 
 /// Processes MLS commits to maintain group state synchronization.

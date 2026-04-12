@@ -87,11 +87,8 @@ struct OperationContext<'a> {
 }
 
 /// Query variants served by the membership background task.
-enum MembershipOperation {
-    Join(Query),
-    Leave(Query),
-    Update(Query),
-    Remove(Query),
+enum MlsQuery {
+    Membership(Query),
     CommitHistory(Query),
 }
 

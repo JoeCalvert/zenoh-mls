@@ -27,7 +27,7 @@ pub(crate) mod remove;
 pub(crate) mod update;
 
 pub(crate) mod commit_sync;
-pub(crate) mod membership_service;
+pub(crate) mod service;
 
 pub(crate) mod keyexprs;
 pub(crate) mod protocol;

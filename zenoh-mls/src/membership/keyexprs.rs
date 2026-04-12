@@ -3,11 +3,8 @@ use zenoh::key_expr::OwnedKeyExpr;
 use crate::{Error, Result};
 
 const COMMITS: &str = "commits";
-const COMMIT_HISTORY: &str = "commit_history";
-const JOIN: &str = "join";
-const LEAVE: &str = "leave";
-const UPDATE: &str = "update";
-const REMOVE: &str = "remove";
+const COMMIT_HISTORY: &str = "commits/history";
+const MEMBERSHIP: &str = "membership";
 
 #[derive(Clone)]
 pub(crate) struct MlsKeyExpr<'a> {
@@ -38,22 +35,8 @@ impl<'a> MlsKeyExpr<'a> {
         self.mls_endpoint(COMMIT_HISTORY)
     }
 
-    /// Returns the key expression used for membership join requests.
-    pub(crate) fn join(&self) -> Result<OwnedKeyExpr> {
-        self.mls_endpoint(JOIN)
-    }
-
-    /// Returns the key expression used for membership leave requests.
-    pub(crate) fn leave(&self) -> Result<OwnedKeyExpr> {
-        self.mls_endpoint(LEAVE)
-    }
-
-    /// Returns the key expression used for self-update membership requests.
-    pub(crate) fn update(&self) -> Result<OwnedKeyExpr> {
-        self.mls_endpoint(UPDATE)
-    }
-
-    pub(crate) fn remove(&self) -> Result<OwnedKeyExpr> {
-        self.mls_endpoint(REMOVE)
+    /// Returns the key expression used for membership operations (join, update, leave, remove).
+    pub(crate) fn membership(&self) -> Result<OwnedKeyExpr> {
+        self.mls_endpoint(MEMBERSHIP)
     }
 }

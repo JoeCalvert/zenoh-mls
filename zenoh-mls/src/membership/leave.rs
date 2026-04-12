@@ -28,7 +28,6 @@ pub(crate) async fn request_leave(session: &MlsSession, key_expr: &OwnedKeyExpr)
         session,
         &group,
         key_expr,
-        "leave",
         |proposal| MembershipRequest::Leave { proposal },
         move || {
             let group = group_for_proposal.clone();

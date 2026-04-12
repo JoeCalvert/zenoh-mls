@@ -121,7 +121,7 @@ impl CommitSync {
         sample: Sample,
     ) -> Result<()> {
         let payload = sample.payload().to_bytes();
-        let protocol_message = decode_protocol_message(&payload, "commit message")?;
+        let protocol_message = decode_protocol_message(&payload)?;
 
         let own_leaf_index = group.own_leaf_index().await;
         if let ProtocolMessage::PublicMessage(ref public_message) = protocol_message

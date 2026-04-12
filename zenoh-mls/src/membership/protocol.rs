@@ -25,6 +25,17 @@ pub(crate) enum MembershipRequest {
     },
 }
 
+impl MembershipRequest {
+    pub(crate) fn operation_name(&self) -> &'static str {
+        match self {
+            Self::Join { .. } => "join",
+            Self::Leave { .. } => "leave",
+            Self::Update { .. } => "self-update",
+            Self::Remove { .. } => "remove",
+        }
+    }
+}
+
 #[derive(SerdeSerialize, Deserialize)]
 pub(crate) enum MembershipResponse {
     Joined {

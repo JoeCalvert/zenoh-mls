@@ -31,7 +31,6 @@ pub(crate) async fn commit_self_update(
         session,
         &group,
         key_expr,
-        "self-update",
         |proposal| MembershipRequest::Update { proposal },
         move || {
             let group = group_for_commit.clone();

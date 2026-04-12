@@ -86,7 +86,7 @@ impl MlsSubscriber {
             .group()
             .process_message(
                 self.session.provider(),
-                decode_protocol_message(&ciphertext, "application message")?,
+                decode_protocol_message(&ciphertext)?,
             )
             .await?;
 

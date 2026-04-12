@@ -7,7 +7,7 @@ use crate::{
     mls::group::GroupState,
 };
 use openmls::prelude::tls_codec::{Deserialize, Serialize};
-use openmls::prelude::{MlsMessageBodyIn, MlsMessageIn, MlsMessageOut, ProtocolMessage};
+use openmls::prelude::{MlsMessageIn, MlsMessageOut, ProtocolMessage};
 use zenoh::{Session, bytes::Encoding, key_expr::OwnedKeyExpr};
 
 const NUM_RETRIES: usize = 3;
@@ -35,27 +35,16 @@ pub(crate) mod protocol;
 ///
 /// Callers at the transport boundary use this before handing the message to
 /// [`GroupState`](crate::mls::group::GroupState) for processing.
-pub(crate) fn decode_protocol_message(
-    payload: &[u8],
-    expected_message_type: &'static str,
-) -> Result<ProtocolMessage> {
-    match MlsMessageIn::tls_deserialize_exact(payload)
-        .map_err(Error::TlsDeserialization)?
-        .extract()
-    {
-        MlsMessageBodyIn::PrivateMessage(message) => Ok(ProtocolMessage::from(message)),
-        MlsMessageBodyIn::PublicMessage(message) => Ok(ProtocolMessage::from(message)),
-        _ => Err(Error::UnexpectedMessageType(format!(
-            "Expected {expected_message_type}"
-        ))),
-    }
+pub(crate) fn decode_protocol_message(payload: &[u8]) -> Result<ProtocolMessage> {
+    let message =
+        MlsMessageIn::tls_deserialize_exact(payload).map_err(Error::TlsDeserialization)?;
+    ProtocolMessage::try_from(message).map_err(Error::ProtocolMessage)
 }
 
 pub(crate) async fn retry_pending_commit<F>(
     session: &MlsSession,
     group: &GroupState,
     key_expr: &OwnedKeyExpr,
-    operation_name: &'static str,
     to_request: impl Fn(Vec<u8>) -> MembershipRequest,
     create_commit: F,
 ) -> Result<()>
@@ -66,7 +55,6 @@ where
         session,
         group,
         key_expr,
-        operation_name,
         PendingState::Commit,
         to_request,
         create_commit,
@@ -78,7 +66,6 @@ pub(crate) async fn retry_pending_proposal<F>(
     session: &MlsSession,
     group: &GroupState,
     key_expr: &OwnedKeyExpr,
-    operation_name: &'static str,
     to_request: impl Fn(Vec<u8>) -> MembershipRequest,
     create_proposal: F,
 ) -> Result<()>
@@ -89,7 +76,6 @@ where
         session,
         group,
         key_expr,
-        operation_name,
         PendingState::Proposal,
         to_request,
         create_proposal,
@@ -101,7 +87,6 @@ async fn retry_membership_request<F>(
     session: &MlsSession,
     group: &GroupState,
     key_expr: &OwnedKeyExpr,
-    operation_name: &'static str,
     pending_state: PendingState,
     to_request: impl Fn(Vec<u8>) -> MembershipRequest,
     mut create_message: F,
@@ -118,8 +103,9 @@ where
             .tls_serialize_detached()
             .map_err(Error::TlsSerialization)?;
         let request = to_request(message_bytes);
+        let operation_name = request.operation_name();
 
-        match send_membership_request(session, key_expr, request, operation_name).await {
+        match send_membership_request(session, key_expr, request).await {
             Ok(()) => {
                 if let PendingState::Commit = pending_state {
                     group.merge_pending_commit(session.provider()).await?;
@@ -144,8 +130,8 @@ async fn send_membership_request(
     session: &MlsSession,
     key_expr: &OwnedKeyExpr,
     request: MembershipRequest,
-    operation_name: &'static str,
 ) -> Result<()> {
+    let operation_name = request.operation_name();
     let mls_keyexpr = MlsKeyExpr::new(key_expr);
     let payload = postcard::to_stdvec(&request)
         .map_err(|err| Error::UnexpectedMessageType(err.to_string()))?;

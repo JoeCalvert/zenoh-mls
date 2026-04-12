@@ -125,8 +125,9 @@ pub(crate) async fn query_for_welcome(
                     } => {
                         let mls_message = MlsMessageIn::tls_deserialize_exact_bytes(&welcome)
                             .map_err(Error::TlsDeserialization)?;
-                        let ratchet_tree = RatchetTreeIn::tls_deserialize_exact_bytes(&ratchet_tree)
-                            .map_err(Error::TlsDeserialization)?;
+                        let ratchet_tree =
+                            RatchetTreeIn::tls_deserialize_exact_bytes(&ratchet_tree)
+                                .map_err(Error::TlsDeserialization)?;
 
                         let MlsMessageBodyIn::Welcome(welcome) = mls_message.extract() else {
                             return Err(Error::UnexpectedMessageType(
@@ -308,7 +309,7 @@ async fn replay_commits(
     commits: Vec<Vec<u8>>,
 ) -> Result<()> {
     for commit_bytes in commits {
-        let protocol_message = decode_protocol_message(&commit_bytes, "commit message")?;
+        let protocol_message = decode_protocol_message(&commit_bytes)?;
         let processed_message = group
             .process_message(session.provider(), protocol_message)
             .await?;

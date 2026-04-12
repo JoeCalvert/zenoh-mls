@@ -126,9 +126,7 @@ impl MembershipService {
 
         let mls_key_expr = MlsKeyExpr::new(key_expr);
 
-        tracing::debug!(
-            "declaring queryables for membership operations and commit history..."
-        );
+        tracing::debug!("declaring queryables for membership operations and commit history...");
 
         let membership_queryable = session
             .inner()
@@ -344,10 +342,9 @@ impl MembershipService {
 
     /// Extracts the MLS epoch encoded in a serialized commit message.
     fn get_commit_epoch(commit: &[u8]) -> Result<u64> {
-        let message = decode_protocol_message(commit, "commit message")?;
+        let message = decode_protocol_message(commit)?;
         Ok(message.epoch().as_u64())
     }
-
 }
 
 impl MlsQuery {
@@ -515,7 +512,7 @@ impl MlsQuery {
         ctx: &mut OperationContext<'_>,
         proposal: Vec<u8>,
     ) -> Result<()> {
-        let protocol_message = match decode_protocol_message(&proposal, "proposal message") {
+        let protocol_message = match decode_protocol_message(&proposal) {
             Ok(message) => message,
             Err(err) => {
                 tracing::warn!(error = %err, "invalid leave request message type");
@@ -549,7 +546,8 @@ impl MlsQuery {
             }
         };
 
-        let ProcessedMessageContent::ProposalMessage(queued_proposal) = processed_message.into_content()
+        let ProcessedMessageContent::ProposalMessage(queued_proposal) =
+            processed_message.into_content()
         else {
             tracing::warn!("leave request did not contain a proposal message");
             return Self::reply_membership(
@@ -600,12 +598,7 @@ impl MlsQuery {
         };
 
         tracing::debug!(removed = %removed, "replying to leave request with ack");
-        Self::reply_membership(
-            &query,
-            ctx,
-            MembershipResponse::Applied { commit_epoch },
-        )
-        .await
+        Self::reply_membership(&query, ctx, MembershipResponse::Applied { commit_epoch }).await
     }
 
     #[tracing::instrument(skip(ctx, query), fields(key_expression = %ctx.key_expr))]
@@ -614,7 +607,7 @@ impl MlsQuery {
         ctx: &mut OperationContext<'_>,
         proposal: Vec<u8>,
     ) -> Result<()> {
-        let protocol_message = match decode_protocol_message(&proposal, "commit message") {
+        let protocol_message = match decode_protocol_message(&proposal) {
             Ok(message) => message,
             Err(err) => {
                 tracing::warn!(error = %err, "invalid update request message type");
@@ -697,12 +690,7 @@ impl MlsQuery {
         MembershipService::record_commit(ctx.stored_commits, ctx.max_commit_history, &proposal)?;
 
         tracing::debug!("replying to update request with ack");
-        Self::reply_membership(
-            &query,
-            ctx,
-            MembershipResponse::Applied { commit_epoch },
-        )
-        .await
+        Self::reply_membership(&query, ctx, MembershipResponse::Applied { commit_epoch }).await
     }
 
     #[tracing::instrument(skip(ctx, query), fields(key_expression = %ctx.key_expr))]
@@ -711,7 +699,7 @@ impl MlsQuery {
         ctx: &mut OperationContext<'_>,
         proposal: Vec<u8>,
     ) -> Result<()> {
-        let protocol_message = match decode_protocol_message(&proposal, "commit message") {
+        let protocol_message = match decode_protocol_message(&proposal) {
             Ok(message) => message,
             Err(err) => {
                 tracing::warn!(error = %err, "invalid remove request message type");
@@ -857,12 +845,7 @@ impl MlsQuery {
         MembershipService::record_commit(ctx.stored_commits, ctx.max_commit_history, &proposal)?;
 
         tracing::debug!("replying to remove request with ack");
-        Self::reply_membership(
-            &query,
-            ctx,
-            MembershipResponse::Applied { commit_epoch },
-        )
-        .await
+        Self::reply_membership(&query, ctx, MembershipResponse::Applied { commit_epoch }).await
     }
 
     async fn handle_local_remove(
@@ -926,12 +909,7 @@ impl MlsQuery {
         MembershipService::record_commit(ctx.stored_commits, ctx.max_commit_history, &payload)?;
 
         tracing::debug!("replying to local remove request with ack");
-        Self::reply_membership(
-            &query,
-            ctx,
-            MembershipResponse::Applied { commit_epoch },
-        )
-        .await
+        Self::reply_membership(&query, ctx, MembershipResponse::Applied { commit_epoch }).await
     }
 
     #[tracing::instrument(skip(ctx, query), fields(key_expression = %ctx.key_expr))]

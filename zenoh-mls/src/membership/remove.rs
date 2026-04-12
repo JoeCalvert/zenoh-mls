@@ -36,7 +36,6 @@ pub(crate) async fn request_removal(
         session,
         &group,
         key_expr,
-        "remove",
         |proposal| MembershipRequest::Remove { proposal },
         move || {
             let group = group_for_commit.clone();

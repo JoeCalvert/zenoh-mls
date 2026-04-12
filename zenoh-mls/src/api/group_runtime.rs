@@ -6,7 +6,10 @@ use std::sync::{
 };
 
 use tokio::sync::Mutex;
+use zenoh::handlers::fifo;
 use zenoh::key_expr::OwnedKeyExpr;
+use zenoh::pubsub::Subscriber;
+use zenoh::sample::Sample;
 
 use crate::{
     AuthService, MlsSession,
@@ -82,10 +85,14 @@ impl GroupRuntime {
     }
 
     /// Starts commit synchronization if it is not already running.
-    pub(crate) async fn spawn_commit_sync(&self, session: &MlsSession) -> Result<()> {
+    pub(crate) async fn spawn_commit_sync(
+        &self,
+        session: &MlsSession,
+        subscriber: Subscriber<fifo::FifoChannelHandler<Sample>>,
+    ) -> Result<()> {
         let mut worker = self.commit_sync.lock().await;
         if worker.is_none() {
-            *worker = Some(CommitSync::spawn(session.clone(), &self.key_expr).await?);
+            *worker = Some(CommitSync::spawn(session.clone(), &self.key_expr, subscriber).await?);
         }
         Ok(())
     }

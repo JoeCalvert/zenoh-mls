@@ -9,12 +9,14 @@ use openmls::{
     prelude::{ProcessedMessageContent, ProtocolMessage, Sender},
 };
 use tokio::task::JoinHandle;
+use zenoh::handlers::fifo;
 use zenoh::key_expr::OwnedKeyExpr;
+use zenoh::pubsub::Subscriber;
 use zenoh::sample::Sample;
 
 use crate::api::session::MlsSession;
 use crate::error::{Error, Result};
-use crate::membership::protocol::{MlsKeyExpr, decode_protocol_message};
+use crate::membership::protocol::decode_protocol_message;
 use crate::mls::group::GroupState;
 
 /// Processes MLS commits to maintain group state synchronization.
@@ -28,10 +30,10 @@ pub(crate) struct CommitSync {
 
 // CommitSync monitors commits on a given group and updates local MlsGroups accordingly
 impl CommitSync {
-    /// Spawns a new commit synchronizer for the given session and key expression.
+    /// Spawns a new commit synchronizer from an already-declared subscriber.
     ///
-    /// The synchronizer subscribes to `{key_expr}/mls/commits` and processes
-    /// incoming commit messages in a background task.
+    /// The synchronizer processes incoming commit messages in a background
+    /// task.
     ///
     /// # Arguments
     ///
@@ -42,10 +44,13 @@ impl CommitSync {
     ///
     /// Returns an error if:
     /// - The group is not found in the session
-    /// - Subscriber declaration fails
     /// - Task spawning fails
-    #[tracing::instrument(skip(session), fields(key_expression = %key_expr))]
-    pub async fn spawn(session: MlsSession, key_expr: &OwnedKeyExpr) -> Result<Self> {
+    #[tracing::instrument(skip(session, sub), fields(key_expression = %key_expr))]
+    pub async fn spawn(
+        session: MlsSession,
+        key_expr: &OwnedKeyExpr,
+        sub: Subscriber<fifo::FifoChannelHandler<Sample>>,
+    ) -> Result<Self> {
         let group = session
             .get_group(key_expr)
             .await
@@ -53,13 +58,6 @@ impl CommitSync {
                 "Group {} not found.",
                 key_expr
             )))?;
-        let mls_keyexpr = MlsKeyExpr::new(key_expr);
-
-        let sub = session
-            .inner()
-            .declare_subscriber(mls_keyexpr.commits()?)
-            .allowed_origin(zenoh::sample::Locality::Remote)
-            .await?;
 
         let session = session.clone();
         let group = group.clone();

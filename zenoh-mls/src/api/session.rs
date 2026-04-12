@@ -9,6 +9,7 @@ use crate::api::group_runtime::GroupRuntime;
 use crate::error::{Error, Result};
 use crate::membership::create::create_group;
 use crate::membership::join::join_group;
+use crate::membership::protocol::MlsKeyExpr;
 use crate::membership::remove::request_removal;
 use crate::membership::update::commit_self_update;
 use crate::{
@@ -22,7 +23,10 @@ use tokio::sync::RwLock;
 use zenoh::{
     Session,
     bytes::{Encoding, ZBytes},
+    handlers::fifo,
     key_expr::OwnedKeyExpr,
+    pubsub::Subscriber,
+    sample::Sample,
 };
 
 /// Main session type for MLS communication over Zenoh.
@@ -159,8 +163,17 @@ impl MlsSession {
         key_expr: &'a OwnedKeyExpr,
         auth_data: Vec<u8>,
     ) -> Result<MlsPublisher<'a>> {
-        let runtime = self.join_group(key_expr, &auth_data).await?;
-        runtime.spawn_commit_sync(self).await?;
+        let mls_keyexpr = MlsKeyExpr::new(key_expr);
+        let commit_subscriber = self
+            .inner
+            .declare_subscriber(mls_keyexpr.commits()?)
+            .allowed_origin(zenoh::sample::Locality::Remote)
+            .await?;
+
+        let runtime = self
+            .join_group(key_expr, &auth_data, &commit_subscriber)
+            .await?;
+        runtime.spawn_commit_sync(self, commit_subscriber).await?;
 
         tracing::debug!(key_expression=%key_expr, "declaring publisher");
         let publisher = self.inner.declare_publisher(key_expr).await?;
@@ -196,8 +209,17 @@ impl MlsSession {
         key_expr: &OwnedKeyExpr,
         auth_data: Vec<u8>,
     ) -> Result<MlsSubscriber> {
-        let runtime = self.join_group(key_expr, &auth_data).await?;
-        runtime.spawn_commit_sync(self).await?;
+        let mls_keyexpr = MlsKeyExpr::new(key_expr);
+        let commit_subscriber = self
+            .inner
+            .declare_subscriber(mls_keyexpr.commits()?)
+            .allowed_origin(zenoh::sample::Locality::Remote)
+            .await?;
+
+        let runtime = self
+            .join_group(key_expr, &auth_data, &commit_subscriber)
+            .await?;
+        runtime.spawn_commit_sync(self, commit_subscriber).await?;
 
         tracing::debug!(key_expression=%key_expr, "declaring subscriber");
         let subscriber = self.inner.declare_subscriber(key_expr).await?;
@@ -375,13 +397,14 @@ impl MlsSession {
         &self,
         key_expr: &OwnedKeyExpr,
         auth_data: &[u8],
+        commit_subscriber: &Subscriber<fifo::FifoChannelHandler<Sample>>,
     ) -> Result<Arc<GroupRuntime>> {
         if let Some(runtime) = self.get_runtime(key_expr).await {
             return Ok(runtime);
         }
 
         tracing::debug!(key_expression = %key_expr, "joining group");
-        let group = join_group(self, key_expr, auth_data).await?;
+        let group = join_group(self, key_expr, auth_data, commit_subscriber).await?;
         Ok(self.insert_runtime(key_expr, group).await)
     }
 

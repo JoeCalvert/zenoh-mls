@@ -6,9 +6,7 @@ use zenoh::key_expr::OwnedKeyExpr;
 use zenoh::query::Query;
 
 use crate::error::{Error, Result};
-use crate::membership::protocol::{
-    CommitHistoryRequest, CommitHistoryResponse, MlsKeyExpr, decode_protocol_message,
-};
+use crate::membership::protocol::{CommitHistoryRequest, CommitHistoryResponse, MlsKeyExpr};
 use crate::mls::group::GroupState;
 
 // `epoch` is the MLS message epoch. A member at epoch N needs the proposal
@@ -30,17 +28,6 @@ impl CommitHistory {
             max_entries,
             commits: VecDeque::with_capacity(max_entries),
         }
-    }
-
-    pub(crate) fn record(&mut self, message_bytes: &[u8]) -> Result<u64> {
-        let epoch = Self::message_epoch(message_bytes)?;
-
-        self.push(StoredMessage {
-            epoch,
-            bytes: message_bytes.to_vec(),
-        });
-
-        Ok(epoch)
     }
 
     /// Handles a commit-history query by decoding the requested epoch, building
@@ -82,15 +69,6 @@ impl CommitHistory {
         Ok(())
     }
 
-    /// Keeps the bounded MLS message cache aligned with the newest published epoch.
-    fn push(&mut self, stored_message: StoredMessage) {
-        self.commits.push_back(stored_message);
-
-        while self.commits.len() > self.max_entries {
-            self.commits.pop_front();
-        }
-    }
-
     /// Builds the catch-up response for a member reporting its current epoch.
     fn response(&self, current_epoch: u64, service_epoch: u64) -> CommitHistoryResponse {
         if current_epoch == service_epoch {
@@ -122,6 +100,7 @@ impl CommitHistory {
                     .commits
                     .iter()
                     .filter(|commit| commit.epoch >= current_epoch)
+                    .take(self.max_entries)
                     .map(|commit| commit.bytes.clone())
                     .collect(),
             };
@@ -132,22 +111,11 @@ impl CommitHistory {
             service_epoch,
         }
     }
-
-    /// Extracts the MLS epoch encoded in a serialized MLS message.
-    fn message_epoch(message_bytes: &[u8]) -> Result<u64> {
-        let message = decode_protocol_message(message_bytes)?;
-        Ok(message.epoch().as_u64())
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use openmls::prelude::tls_codec::Serialize;
-    use openmls_rust_crypto::OpenMlsRustCrypto;
-
     use super::*;
-    use crate::mls::identity::MlsIdentity;
-    use openmls::prelude::Ciphersuite;
 
     fn stored_message(epoch: u64, payload: &[u8]) -> StoredMessage {
         StoredMessage {
@@ -200,63 +168,5 @@ mod tests {
             }
             CommitHistoryResponse::Commits { .. } => panic!("expected history to be unavailable"),
         }
-    }
-
-    #[test]
-    fn push_prunes_oldest_entries() {
-        let mut commit_history = CommitHistory::new(2);
-
-        commit_history.push(stored_message(1, b"one"));
-        commit_history.push(stored_message(2, b"two"));
-        commit_history.push(stored_message(3, b"three"));
-
-        let epochs: Vec<u64> = commit_history
-            .commits
-            .iter()
-            .map(|commit| commit.epoch)
-            .collect();
-        assert_eq!(epochs, vec![2, 3]);
-    }
-
-    #[tokio::test]
-    async fn message_epoch_matches_group_epoch_before_merge() {
-        let provider = OpenMlsRustCrypto::default();
-        let creator = MlsIdentity::new(
-            &provider,
-            b"creator",
-            Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519,
-        )
-        .unwrap();
-        let joiner = MlsIdentity::new(
-            &provider,
-            b"joiner",
-            Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519,
-        )
-        .unwrap();
-        let group = GroupState::new(
-            GroupState::create(
-                &provider,
-                &creator,
-                Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519,
-            )
-            .unwrap(),
-        )
-        .unwrap();
-
-        let epoch_before_commit = group.epoch().await;
-        let (commit, _welcome, _group_info) = group
-            .add_members(
-                &provider,
-                creator.signature_keys(),
-                &[joiner.key_package().clone()],
-            )
-            .await
-            .unwrap();
-        let commit_bytes = commit.tls_serialize_detached().unwrap();
-
-        assert_eq!(
-            CommitHistory::message_epoch(&commit_bytes).unwrap(),
-            epoch_before_commit
-        );
     }
 }

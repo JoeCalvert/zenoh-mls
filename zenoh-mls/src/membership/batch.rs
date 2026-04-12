@@ -20,9 +20,8 @@ use zenoh::{bytes::Encoding, key_expr::OwnedKeyExpr, query::Query};
 use crate::{
     AuthContext, AuthOperation, AuthService, MlsSession,
     error::{Error, Result},
-    membership::{
-        history::CommitHistory,
-        protocol::{MembershipRequest, MembershipResponse, MlsKeyExpr, decode_protocol_message},
+    membership::protocol::{
+        MembershipRequest, MembershipResponse, MlsKeyExpr, decode_protocol_message,
     },
     mls::group::GroupState,
 };
@@ -32,7 +31,6 @@ enum BatchCommand {
         query: Query,
         request: MembershipRequest,
     },
-    CommitHistory(Query),
 }
 
 struct PendingJoin {
@@ -94,7 +92,6 @@ impl MembershipBatch {
         group: GroupState,
         key_expr: OwnedKeyExpr,
         authentication_service: Arc<dyn AuthService>,
-        max_commit_history: usize,
         batch_grace_period: Duration,
         max_batch_size: usize,
     ) -> Result<Self> {
@@ -105,7 +102,6 @@ impl MembershipBatch {
             group,
             key_expr,
             authentication_service,
-            commit_history: CommitHistory::new(max_commit_history),
             receiver,
             batch_grace_period,
             max_batch_size: max_batch_size.max(1),
@@ -143,13 +139,6 @@ impl MembershipBatchSender {
             .map_err(|_| Error::UnexpectedMessageType("membership batch worker stopped".into()))
     }
 
-    pub(crate) async fn submit_commit_history(&self, query: Query) -> Result<()> {
-        self.sender
-            .send(BatchCommand::CommitHistory(query))
-            .await
-            .map_err(|_| Error::UnexpectedMessageType("membership batch worker stopped".into()))
-    }
-
     pub(crate) async fn reply_rejected(&self, query: &Query, reason: String) -> Result<()> {
         let payload = postcard::to_stdvec(&MembershipResponse::Rejected { reason })
             .map_err(|err| Error::UnexpectedMessageType(err.to_string()))?;
@@ -165,7 +154,6 @@ struct BatchWorker {
     group: GroupState,
     key_expr: OwnedKeyExpr,
     authentication_service: Arc<dyn AuthService>,
-    commit_history: CommitHistory,
     receiver: mpsc::Receiver<BatchCommand>,
     batch_grace_period: Duration,
     max_batch_size: usize,
@@ -203,7 +191,6 @@ impl BatchWorker {
 
                 self.process_commands(commands).await
             }
-            BatchCommand::CommitHistory(query) => self.handle_commit_history(query).await,
         }
     }
 
@@ -215,18 +202,10 @@ impl BatchWorker {
                 BatchCommand::Membership { query, request } => {
                     self.prepare_membership(query, request, &mut batch).await?;
                 }
-                BatchCommand::CommitHistory(query) => self.handle_commit_history(query).await?,
             }
         }
 
         self.commit_batch(batch).await
-    }
-
-    async fn handle_commit_history(&self, query: Query) -> Result<()> {
-        let mls_key_expr = MlsKeyExpr::new(&self.key_expr);
-        self.commit_history
-            .handle_query(query, &self.key_expr, &mls_key_expr, &self.group)
-            .await
     }
 
     async fn prepare_membership(
@@ -643,7 +622,7 @@ impl BatchWorker {
             .encoding(Encoding::APPLICATION_OCTET_STREAM)
             .await?;
 
-        self.commit_history.record(message_bytes)
+        Ok(decode_protocol_message(message_bytes)?.epoch().as_u64())
     }
 
     async fn reject(&self, query: &Query, reason: String) -> Result<()> {

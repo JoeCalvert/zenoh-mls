@@ -43,6 +43,9 @@ impl CommitHistory {
         Ok(epoch)
     }
 
+    /// Handles a commit-history query by decoding the requested epoch, building
+    /// the catch-up response from the recorded MLS messages, and replying on
+    /// the commit-history queryable.
     #[tracing::instrument(skip(self, query, mls_key_expr, group), fields(key_expression = %key_expr))]
     pub(crate) async fn handle_query(
         &self,

@@ -16,7 +16,8 @@ use zenoh::query::Query;
 use crate::AuthService;
 use crate::api::session::MlsSession;
 use crate::error::{Error, Result};
-use crate::membership::batch::{MembershipBatch, MembershipBatchSender};
+use crate::membership::batch::MembershipBatch;
+use crate::membership::history::CommitHistory;
 use crate::membership::protocol::MlsKeyExpr;
 
 mod requests;
@@ -112,11 +113,11 @@ impl MembershipService {
             group.clone(),
             key_expr.clone(),
             authentication_service.clone(),
-            max_commit_history,
             batch_grace_period,
             max_batch_size,
         )?;
         let batch_sender = batch.sender();
+        let commit_history = CommitHistory::new(max_commit_history);
 
         let task_handle = tokio::spawn(async move {
             loop {
@@ -141,7 +142,17 @@ impl MembershipService {
                     }
                 };
 
-                if let Err(err) = operation.handle(&batch_sender).await {
+                let result = match operation {
+                    MlsQuery::Membership(query) => requests::handle(query, &batch_sender).await,
+                    MlsQuery::CommitHistory(query) => {
+                        let mls_key_expr = MlsKeyExpr::new(&key_expr);
+                        commit_history
+                            .handle_query(query, &key_expr, &mls_key_expr, &group)
+                            .await
+                    }
+                };
+
+                if let Err(err) = result {
                     tracing::error!(
                         key_expression = %key_expr,
                         error = %err,
@@ -158,14 +169,5 @@ impl MembershipService {
     pub(crate) fn abort(self) {
         self.task_handle.abort();
         self.batch.abort();
-    }
-}
-
-impl MlsQuery {
-    async fn handle(self, batch: &MembershipBatchSender) -> Result<()> {
-        match self {
-            Self::Membership(query) => requests::handle(query, batch).await,
-            Self::CommitHistory(query) => batch.submit_commit_history(query).await,
-        }
     }
 }

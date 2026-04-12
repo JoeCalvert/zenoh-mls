@@ -1,13 +1,13 @@
 //! Client-side self-update flow for an MLS group.
 //!
 //! This module creates a local MLS self-update commit, submits it to the
-//! membership service on `{key_expr}/mls/update`, and waits for the membership
+//! membership service on `{key_expr}/mls/membership`, and waits for the membership
 //! service acknowledgement.
 
 use zenoh::key_expr::OwnedKeyExpr;
 
 use crate::error::Result;
-use crate::membership::keyexprs::MlsKeyExpr;
+use crate::membership::protocol::MembershipRequest;
 use crate::membership::retry_pending_commit;
 use crate::{Error, MlsSession};
 
@@ -30,8 +30,9 @@ pub(crate) async fn commit_self_update(
     retry_pending_commit(
         session,
         &group,
-        MlsKeyExpr::new(key_expr).update()?,
+        key_expr,
         "self-update",
+        |proposal| MembershipRequest::Update { proposal },
         move || {
             let group = group_for_commit.clone();
             let session = session_for_commit.clone();

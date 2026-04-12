@@ -1,28 +1,25 @@
 //! Membership service for managing MLS group membership over Zenoh.
 //!
 //! This module provides the [`MembershipService`] type, which owns the
-//! membership control queryables for a group. Join requests are received on
-//! `{key_expr}/mls/join`, leave requests on `{key_expr}/mls/leave`, update
-//! requests on `{key_expr}/mls/update`, and remove requests on
-//! `{key_expr}/mls/remove`. Commit-history requests are served from
-//! `{key_expr}/mls/commit_history`. These requests are translated into MLS
-//! operations by the membership service and propagated to the rest of the group
-//! through commits when applicable.
+//! membership control queryable for a group. Join, leave, update, and remove
+//! requests are received on `{key_expr}/mls/membership`. Commit-history
+//! requests are served from `{key_expr}/mls/commits/history`. These requests
+//! are translated into MLS operations by the membership service and propagated
+//! to the rest of the group through commits when applicable.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
 
 use crate::error::{Error, Result};
 use crate::membership::decode_protocol_message;
-use crate::membership::keyexprs::MlsKeyExpr;
 use crate::membership::protocol::{
-    CommitHistoryRequest, CommitHistoryResponse, JoinRequest, JoinResponse,
+    CommitHistoryRequest, CommitHistoryResponse, MembershipRequest, MembershipResponse, MlsKeyExpr,
 };
 use crate::mls::identity::MlsIdentity;
 use crate::{AuthContext, AuthOperation, AuthService};
 use openmls::prelude::tls_codec::Serialize;
 use openmls::prelude::{
-    DeserializeBytes, KeyPackage, KeyPackageIn, LeafNodeIndex, MlsMessageOut, ProcessedMessage,
+    DeserializeBytes, KeyPackage, KeyPackageIn, LeafNodeIndex, MlsMessageOut,
     ProcessedMessageContent, ProtocolMessage, ProtocolVersion, RatchetTreeIn, Sender,
 };
 use openmls_rust_crypto::OpenMlsRustCrypto;
@@ -46,8 +43,8 @@ struct StoredCommit {
 
 /// Manages group membership changes and welcome message distribution.
 ///
-/// The `MembershipService` monitors a group's join, leave, update, and
-/// commit-history queryables:
+/// The `MembershipService` monitors a group's membership and commit-history
+/// queryables:
 ///
 /// 1. `Join` requests decode the join payload, authorize it through the
 ///    configured [`AuthService`](crate::AuthService), add the new member,
@@ -86,7 +83,7 @@ struct OperationContext<'a> {
     stored_commits: &'a mut VecDeque<StoredCommit>,
 }
 
-/// Query variants served by the membership background task.
+/// Query variants served by the membership service.
 enum MlsQuery {
     Membership(Query),
     CommitHistory(Query),
@@ -96,10 +93,8 @@ impl MembershipService {
     /// Spawns a new membership service for the given session and key expression.
     ///
     /// The service will:
-    /// - Declare join, leave, update, remove, and commit-history queryables at
-    ///   `{key_expr}/mls/join`, `{key_expr}/mls/leave`,
-    ///   `{key_expr}/mls/update`, `{key_expr}/mls/remove`, and
-    ///   `{key_expr}/mls/commit_history`
+    /// - Declare the membership and commit-history queryables at
+    ///   `{key_expr}/mls/membership` and `{key_expr}/mls/commits/history`
     /// - Process join, leave, update, remove, and commit-history requests
     /// - Authorize join and remove requests with the supplied authentication service
     /// - Publish the resulting commits and welcome messages
@@ -132,29 +127,12 @@ impl MembershipService {
         let mls_key_expr = MlsKeyExpr::new(key_expr);
 
         tracing::debug!(
-            "declaring queryables for mls/join, mls/leave, mls/update, mls/remove and mls/commit_history"
+            "declaring queryables for membership operations and commit history..."
         );
-        let join_queryable = session
-            .inner()
-            .declare_queryable(mls_key_expr.join()?)
-            .complete(true)
-            .await?;
 
-        let leave_queryable = session
+        let membership_queryable = session
             .inner()
-            .declare_queryable(mls_key_expr.leave()?)
-            .complete(true)
-            .await?;
-
-        let update_queryable = session
-            .inner()
-            .declare_queryable(mls_key_expr.update()?)
-            .complete(true)
-            .await?;
-
-        let remove_queryable = session
-            .inner()
-            .declare_queryable(mls_key_expr.remove()?)
+            .declare_queryable(mls_key_expr.membership()?)
             .complete(true)
             .await?;
 
@@ -175,45 +153,18 @@ impl MembershipService {
             let mls_key_expr = MlsKeyExpr::new(&key_expr);
             loop {
                 let operation = tokio::select! {
-                    join_result = join_queryable.recv_async() => {
-                        match join_result {
-                            Ok(query) => MembershipOperation::Join(query),
+                    membership_result = membership_queryable.recv_async() => {
+                        match membership_result {
+                            Ok(query) => MlsQuery::Membership(query),
                             Err(err) => {
                                 tracing::debug!(key_expression = %key_expr, error = %err, "join queryable closed");
                                 break;
                             }
                         }
                     }
-                    leave_result = leave_queryable.recv_async() => {
-                        match leave_result {
-                            Ok(query) => MembershipOperation::Leave(query),
-                            Err(err) => {
-                                tracing::debug!(key_expression = %key_expr, error = %err, "leave queryable closed");
-                                break;
-                            }
-                        }
-                    }
-                    update_result = update_queryable.recv_async() => {
-                        match update_result {
-                            Ok(query) => MembershipOperation::Update(query),
-                            Err(err) => {
-                                tracing::debug!(key_expression = %key_expr, error = %err, "update queryable closed");
-                                break;
-                            }
-                        }
-                    }
-                    remove_result = remove_queryable.recv_async() => {
-                        match remove_result {
-                            Ok(query) => MembershipOperation::Remove(query),
-                            Err(err) => {
-                                tracing::debug!(key_expression = %key_expr, error = %err, "remove queryable closed");
-                                break;
-                            }
-                        }
-                    }
                     commit_history_result = commit_history_queryable.recv_async() => {
                         match commit_history_result {
-                            Ok(query) => MembershipOperation::CommitHistory(query),
+                            Ok(query) => MlsQuery::CommitHistory(query),
                             Err(err) => {
                                 tracing::debug!(key_expression = %key_expr, error = %err, "commit history queryable closed");
                                 break;
@@ -272,7 +223,7 @@ impl MembershipService {
         max_commit_history: usize,
         stored_commits: &mut VecDeque<StoredCommit>,
         members: &[LeafNodeIndex],
-    ) -> Result<()> {
+    ) -> Result<u64> {
         let (commit, _welcome, _group_info) = group
             .remove_members(
                 session.provider(),
@@ -283,8 +234,9 @@ impl MembershipService {
 
         group.merge_pending_commit(session.provider()).await?;
         let commit_bytes = crate::membership::put_commit(session.inner(), key_expr, commit).await?;
+        let commit_epoch = Self::get_commit_epoch(&commit_bytes)?;
         Self::record_commit(stored_commits, max_commit_history, &commit_bytes)?;
-        Ok(())
+        Ok(commit_epoch)
     }
 
     fn record_commit(
@@ -396,103 +348,112 @@ impl MembershipService {
         Ok(message.epoch().as_u64())
     }
 
-    /// Extracts the query payload or replies with a transport-level error.
-    async fn payload_or_reply_err(
-        query: &Query,
-        missing_payload_message: &'static str,
-    ) -> Option<Vec<u8>> {
-        if let Some(payload) = query.payload() {
-            Some(payload.to_bytes().to_vec())
-        } else {
-            let _ = query.reply_err(missing_payload_message.to_string()).await;
-            None
-        }
-    }
-
-    /// Decodes and processes a protocol message, replying on failure.
-    async fn process_message_or_reply_err(
-        session: &MlsSession,
-        group: &GroupState,
-        query: &Query,
-        payload: &[u8],
-        expected_message_type: &'static str,
-        invalid_message_log: &'static str,
-        process_error_log: &'static str,
-    ) -> Option<ProcessedMessage> {
-        let protocol_message = match decode_protocol_message(payload, expected_message_type) {
-            Ok(message) => message,
-            Err(err) => {
-                tracing::warn!(error = %err, "{invalid_message_log}");
-                let _ = query.reply_err(err.to_string()).await;
-                return None;
-            }
-        };
-
-        match group
-            .process_message(session.provider(), protocol_message)
-            .await
-        {
-            Ok(message) => Some(message),
-            Err(err) => {
-                tracing::warn!(error = %err, "{process_error_log}");
-                let _ = query.reply_err(err.to_string()).await;
-                None
-            }
-        }
-    }
 }
 
-impl MembershipOperation {
+impl MlsQuery {
     async fn handle(self, ctx: &mut OperationContext<'_>) -> Result<()> {
         match self {
-            Self::Join(query) => Self::handle_join(query, ctx).await,
-            Self::Leave(query) => Self::handle_leave(query, ctx).await,
-            Self::Update(query) => Self::handle_update(query, ctx).await,
-            Self::Remove(query) => Self::handle_remove(query, ctx).await,
+            Self::Membership(query) => Self::handle_membership_query(query, ctx).await,
             Self::CommitHistory(query) => Self::handle_commit_history(query, ctx).await,
         }
     }
-    #[tracing::instrument(skip(ctx, query), fields(key_expression = %ctx.key_expr))]
-    async fn handle_join(query: Query, ctx: &mut OperationContext<'_>) -> Result<()> {
-        let Some(payload) =
-            MembershipService::payload_or_reply_err(&query, "missing join payload").await
-        else {
-            return Ok(());
-        };
 
-        let join_request: JoinRequest = match postcard::from_bytes(&payload) {
-            Ok(request) => request,
-            Err(err) => {
-                let _ = query.reply_err(err.to_string()).await;
-                return Ok(());
+    #[tracing::instrument(skip(ctx, query), fields(key_expression = %ctx.key_expr))]
+    async fn handle_membership_query(query: Query, ctx: &mut OperationContext<'_>) -> Result<()> {
+        let payload = match query.payload() {
+            Some(payload) => payload.to_bytes().to_vec(),
+            None => {
+                return Self::reply_membership(
+                    &query,
+                    ctx,
+                    MembershipResponse::Rejected {
+                        reason: "missing membership payload".to_string(),
+                    },
+                )
+                .await;
             }
         };
 
+        let request: MembershipRequest = match postcard::from_bytes(&payload) {
+            Ok(request) => request,
+            Err(err) => {
+                let response = MembershipResponse::Rejected {
+                    reason: err.to_string(),
+                };
+                return Self::reply_membership(&query, ctx, response).await;
+            }
+        };
+
+        match request {
+            MembershipRequest::Join {
+                key_package,
+                auth_data,
+            } => Self::handle_join_query(query, ctx, key_package, auth_data).await,
+            MembershipRequest::Update { proposal } => {
+                Self::handle_update_query(query, ctx, proposal).await
+            }
+            MembershipRequest::Leave { proposal } => {
+                Self::handle_leave_query(query, ctx, proposal).await
+            }
+            MembershipRequest::Remove { proposal } => {
+                Self::handle_remove_query(query, ctx, proposal).await
+            }
+        }
+    }
+
+    async fn reply_membership(
+        query: &Query,
+        ctx: &OperationContext<'_>,
+        response: MembershipResponse,
+    ) -> Result<()> {
+        let payload = postcard::to_stdvec(&response)
+            .map_err(|err| Error::UnexpectedMessageType(err.to_string()))?;
+
+        query.reply(ctx.mls_key_expr.membership()?, payload).await?;
+        Ok(())
+    }
+
+    async fn handle_join_query(
+        query: Query,
+        ctx: &mut OperationContext<'_>,
+        key_package: Vec<u8>,
+        auth_data: Vec<u8>,
+    ) -> Result<()> {
         let keypackage = match MembershipService::deserialize_key_package(
             ctx.session.provider(),
-            &join_request.key_package,
+            &key_package,
         ) {
             Ok(kp) => kp,
             Err(err) => {
                 tracing::warn!(error = %err, "invalid key package in join request");
-                let _ = query.reply_err(err.to_string()).await;
-                return Ok(());
+                return Self::reply_membership(
+                    &query,
+                    ctx,
+                    MembershipResponse::Rejected {
+                        reason: err.to_string(),
+                    },
+                )
+                .await;
             }
         };
 
         let join_context = MembershipService::build_join_context(
             ctx.key_expr,
             &keypackage,
-            &join_request.key_package,
-            &join_request.auth_data,
+            &key_package,
+            &auth_data,
         );
 
         if let Err(err) = ctx.authentication_service.authorize(&join_context).await {
             tracing::warn!(error = %err, "join authorization failed");
-            let response = postcard::to_stdvec(&JoinResponse::Denied(err.to_string()))
-                .map_err(|err| Error::UnexpectedMessageType(err.to_string()))?;
-            let _ = query.reply(ctx.mls_key_expr.join()?, response).await;
-            return Ok(());
+            return Self::reply_membership(
+                &query,
+                ctx,
+                MembershipResponse::Rejected {
+                    reason: err.to_string(),
+                },
+            )
+            .await;
         }
 
         let (commit, welcome) = match MembershipService::add_to_group(
@@ -506,75 +467,115 @@ impl MembershipOperation {
             Ok(result) => result,
             Err(err) => {
                 tracing::warn!(error = %err, "failed to add member to group");
-                let _ = query.reply_err(err.to_string()).await;
-                return Ok(());
+                return Self::reply_membership(
+                    &query,
+                    ctx,
+                    MembershipResponse::Rejected {
+                        reason: err.to_string(),
+                    },
+                )
+                .await;
             }
         };
 
         tracing::debug!("publishing join commit");
         let commit_bytes =
             crate::membership::put_commit(ctx.session.inner(), ctx.key_expr, commit).await?;
+        let commit_epoch = MembershipService::get_commit_epoch(&commit_bytes)?;
         MembershipService::record_commit(
             ctx.stored_commits,
             ctx.max_commit_history,
             &commit_bytes,
         )?;
 
-        let ratchet_tree: RatchetTreeIn = ctx.group.export_ratchet_tree().await.into();
-        let join_response = (welcome, ratchet_tree);
-        let response_bytes = join_response
+        let welcome = welcome
             .tls_serialize_detached()
             .map_err(Error::TlsSerialization)?;
-        let response = postcard::to_stdvec(&JoinResponse::Welcome(response_bytes))
-            .map_err(|err| Error::UnexpectedMessageType(err.to_string()))?;
+        let ratchet_tree: RatchetTreeIn = ctx.group.export_ratchet_tree().await.into();
+        let ratchet_tree = ratchet_tree
+            .tls_serialize_detached()
+            .map_err(Error::TlsSerialization)?;
 
         tracing::debug!("replying to join request with welcome and ratchet tree...");
-        query.reply(ctx.mls_key_expr.join()?, response).await?;
-
-        Ok(())
+        Self::reply_membership(
+            &query,
+            ctx,
+            MembershipResponse::Joined {
+                welcome,
+                ratchet_tree,
+                commit_epoch,
+            },
+        )
+        .await
     }
 
     #[tracing::instrument(skip(ctx, query), fields(key_expression = %ctx.key_expr))]
-    async fn handle_leave(query: Query, ctx: &mut OperationContext<'_>) -> Result<()> {
-        let Some(payload) =
-            MembershipService::payload_or_reply_err(&query, "missing leave payload").await
-        else {
-            return Ok(());
+    async fn handle_leave_query(
+        query: Query,
+        ctx: &mut OperationContext<'_>,
+        proposal: Vec<u8>,
+    ) -> Result<()> {
+        let protocol_message = match decode_protocol_message(&proposal, "proposal message") {
+            Ok(message) => message,
+            Err(err) => {
+                tracing::warn!(error = %err, "invalid leave request message type");
+                return Self::reply_membership(
+                    &query,
+                    ctx,
+                    MembershipResponse::Rejected {
+                        reason: err.to_string(),
+                    },
+                )
+                .await;
+            }
         };
 
-        let Some(processed_message) = MembershipService::process_message_or_reply_err(
-            ctx.session,
-            ctx.group,
-            &query,
-            &payload,
-            "proposal message",
-            "invalid leave request message type",
-            "failed to process leave request",
-        )
-        .await
-        else {
-            return Ok(());
+        let processed_message = match ctx
+            .group
+            .process_message(ctx.session.provider(), protocol_message)
+            .await
+        {
+            Ok(message) => message,
+            Err(err) => {
+                tracing::warn!(error = %err, "failed to process leave request");
+                return Self::reply_membership(
+                    &query,
+                    ctx,
+                    MembershipResponse::Rejected {
+                        reason: err.to_string(),
+                    },
+                )
+                .await;
+            }
         };
 
-        let ProcessedMessageContent::ProposalMessage(proposal) = processed_message.into_content()
+        let ProcessedMessageContent::ProposalMessage(queued_proposal) = processed_message.into_content()
         else {
             tracing::warn!("leave request did not contain a proposal message");
-            let _ = query
-                .reply_err("expected leave proposal message".to_string())
-                .await;
-            return Ok(());
+            return Self::reply_membership(
+                &query,
+                ctx,
+                MembershipResponse::Rejected {
+                    reason: "expected leave proposal message".to_string(),
+                },
+            )
+            .await;
         };
 
-        let Sender::Member(index) = proposal.sender() else {
+        let Sender::Member(index) = queued_proposal.sender() else {
             tracing::warn!("leave proposal sender was not a group member");
-            let _ = query
-                .reply_err("expected leave proposal from a member".to_string())
-                .await;
-            return Ok(());
+            return Self::reply_membership(
+                &query,
+                ctx,
+                MembershipResponse::Rejected {
+                    reason: "expected leave proposal from a member".to_string(),
+                },
+            )
+            .await;
         };
         let removed = *index;
 
-        if let Err(err) = MembershipService::remove_members_and_publish(
+        let commit_epoch = match MembershipService::remove_members_and_publish(
             ctx.session,
             ctx.group,
             ctx.key_expr,
@@ -584,46 +585,79 @@ impl MembershipOperation {
         )
         .await
         {
-            tracing::warn!(error = %err, removed = %removed, "failed to remove member from group");
-            let _ = query.reply_err(err.to_string()).await;
-            return Ok(());
-        }
+            Ok(commit_epoch) => commit_epoch,
+            Err(err) => {
+                tracing::warn!(error = %err, removed = %removed, "failed to remove member from group");
+                return Self::reply_membership(
+                    &query,
+                    ctx,
+                    MembershipResponse::Rejected {
+                        reason: err.to_string(),
+                    },
+                )
+                .await;
+            }
+        };
 
         tracing::debug!(removed = %removed, "replying to leave request with ack");
-        query
-            .reply(ctx.mls_key_expr.leave()?, Vec::<u8>::new())
-            .await?;
-        Ok(())
+        Self::reply_membership(
+            &query,
+            ctx,
+            MembershipResponse::Applied { commit_epoch },
+        )
+        .await
     }
 
     #[tracing::instrument(skip(ctx, query), fields(key_expression = %ctx.key_expr))]
-    async fn handle_update(query: Query, ctx: &mut OperationContext<'_>) -> Result<()> {
-        let Some(payload) =
-            MembershipService::payload_or_reply_err(&query, "missing update payload").await
-        else {
-            return Ok(());
+    async fn handle_update_query(
+        query: Query,
+        ctx: &mut OperationContext<'_>,
+        proposal: Vec<u8>,
+    ) -> Result<()> {
+        let protocol_message = match decode_protocol_message(&proposal, "commit message") {
+            Ok(message) => message,
+            Err(err) => {
+                tracing::warn!(error = %err, "invalid update request message type");
+                return Self::reply_membership(
+                    &query,
+                    ctx,
+                    MembershipResponse::Rejected {
+                        reason: err.to_string(),
+                    },
+                )
+                .await;
+            }
         };
 
-        let Some(processed_message) = MembershipService::process_message_or_reply_err(
-            ctx.session,
-            ctx.group,
-            &query,
-            &payload,
-            "commit message",
-            "invalid update request message type",
-            "failed to process update request",
-        )
-        .await
-        else {
-            return Ok(());
+        let processed_message = match ctx
+            .group
+            .process_message(ctx.session.provider(), protocol_message)
+            .await
+        {
+            Ok(message) => message,
+            Err(err) => {
+                tracing::warn!(error = %err, "failed to process update request");
+                return Self::reply_membership(
+                    &query,
+                    ctx,
+                    MembershipResponse::Rejected {
+                        reason: err.to_string(),
+                    },
+                )
+                .await;
+            }
         };
 
         let ProcessedMessageContent::StagedCommitMessage(commit) = processed_message.into_content()
         else {
-            let _ = query
-                .reply_err("expected staged commit message".to_string())
-                .await;
-            return Ok(());
+            return Self::reply_membership(
+                &query,
+                ctx,
+                MembershipResponse::Rejected {
+                    reason: "expected staged commit message".to_string(),
+                },
+            )
+            .await;
         };
 
         if let Err(err) = ctx
@@ -632,44 +666,63 @@ impl MembershipOperation {
             .await
         {
             tracing::warn!(error = %err, "failed to merge staged update commit");
-            let _ = query.reply_err(err.to_string()).await;
-            return Ok(());
+            return Self::reply_membership(
+                &query,
+                ctx,
+                MembershipResponse::Rejected {
+                    reason: err.to_string(),
+                },
+            )
+            .await;
         }
 
         if let Err(err) = ctx
             .session
             .inner()
-            .put(ctx.mls_key_expr.commits()?, payload.clone())
+            .put(ctx.mls_key_expr.commits()?, proposal.clone())
             .encoding(Encoding::APPLICATION_OCTET_STREAM)
             .await
         {
             tracing::warn!(error = %err, "failed to publish update commit");
-            let _ = query.reply_err(err.to_string()).await;
-            return Ok(());
+            return Self::reply_membership(
+                &query,
+                ctx,
+                MembershipResponse::Rejected {
+                    reason: err.to_string(),
+                },
+            )
+            .await;
         }
-        MembershipService::record_commit(ctx.stored_commits, ctx.max_commit_history, &payload)?;
+        let commit_epoch = MembershipService::get_commit_epoch(&proposal)?;
+        MembershipService::record_commit(ctx.stored_commits, ctx.max_commit_history, &proposal)?;
 
         tracing::debug!("replying to update request with ack");
-        query
-            .reply(ctx.mls_key_expr.update()?, Vec::<u8>::new())
-            .await?;
-        Ok(())
+        Self::reply_membership(
+            &query,
+            ctx,
+            MembershipResponse::Applied { commit_epoch },
+        )
+        .await
     }
 
     #[tracing::instrument(skip(ctx, query), fields(key_expression = %ctx.key_expr))]
-    async fn handle_remove(query: Query, ctx: &mut OperationContext<'_>) -> Result<()> {
-        let Some(payload) =
-            MembershipService::payload_or_reply_err(&query, "missing remove payload").await
-        else {
-            return Ok(());
-        };
-
-        let protocol_message = match decode_protocol_message(&payload, "commit message") {
+    async fn handle_remove_query(
+        query: Query,
+        ctx: &mut OperationContext<'_>,
+        proposal: Vec<u8>,
+    ) -> Result<()> {
+        let protocol_message = match decode_protocol_message(&proposal, "commit message") {
             Ok(message) => message,
             Err(err) => {
                 tracing::warn!(error = %err, "invalid remove request message type");
-                let _ = query.reply_err(err.to_string()).await;
-                return Ok(());
+                return Self::reply_membership(
+                    &query,
+                    ctx,
+                    MembershipResponse::Rejected {
+                        reason: err.to_string(),
+                    },
+                )
+                .await;
             }
         };
 
@@ -677,7 +730,7 @@ impl MembershipOperation {
         if let ProtocolMessage::PublicMessage(ref public_message) = protocol_message
             && public_message.sender() == &Sender::Member(own_leaf_index)
         {
-            return Self::handle_local_remove(query, ctx, payload).await;
+            return Self::handle_local_remove(query, ctx, proposal).await;
         }
 
         let processed_message = match ctx
@@ -692,21 +745,31 @@ impl MembershipOperation {
                         error = %err,
                         "falling back to local pending remove commit"
                     );
-                    return Self::handle_local_remove(query, ctx, payload).await;
+                    return Self::handle_local_remove(query, ctx, proposal).await;
                 }
 
                 tracing::warn!(error = %err, "failed to process remove request");
-                let _ = query.reply_err(err.to_string()).await;
-                return Ok(());
+                return Self::reply_membership(
+                    &query,
+                    ctx,
+                    MembershipResponse::Rejected {
+                        reason: err.to_string(),
+                    },
+                )
+                .await;
             }
         };
 
         let Sender::Member(sender_index) = processed_message.sender() else {
             tracing::warn!("remove request sender was not a group member");
-            let _ = query
-                .reply_err("expected remove request from a member".to_string())
-                .await;
-            return Ok(());
+            return Self::reply_membership(
+                &query,
+                ctx,
+                MembershipResponse::Rejected {
+                    reason: "expected remove request from a member".to_string(),
+                },
+            )
+            .await;
         };
         let sender_index = *sender_index;
 
@@ -714,10 +777,14 @@ impl MembershipOperation {
             ctx.group.member_auth_material(sender_index).await
         else {
             tracing::warn!(sender = %sender_index, "remove request sender was not found");
-            let _ = query
-                .reply_err("remove request sender was not found".to_string())
-                .await;
-            return Ok(());
+            return Self::reply_membership(
+                &query,
+                ctx,
+                MembershipResponse::Rejected {
+                    reason: "remove request sender was not found".to_string(),
+                },
+            )
+            .await;
         };
 
         let remove_context = AuthContext {
@@ -731,16 +798,26 @@ impl MembershipOperation {
 
         if let Err(err) = ctx.authentication_service.authorize(&remove_context).await {
             tracing::warn!(error = %err, "remove authorization failed");
-            let _ = query.reply_err(err.to_string()).await;
-            return Ok(());
+            return Self::reply_membership(
+                &query,
+                ctx,
+                MembershipResponse::Rejected {
+                    reason: err.to_string(),
+                },
+            )
+            .await;
         }
 
         let ProcessedMessageContent::StagedCommitMessage(commit) = processed_message.into_content()
         else {
-            let _ = query
-                .reply_err("expected staged commit message".to_string())
-                .await;
-            return Ok(());
+            return Self::reply_membership(
+                &query,
+                ctx,
+                MembershipResponse::Rejected {
+                    reason: "expected staged commit message".to_string(),
+                },
+            )
+            .await;
         };
 
         if let Err(err) = ctx
@@ -749,28 +826,43 @@ impl MembershipOperation {
             .await
         {
             tracing::warn!(error = %err, "failed to merge staged remove commit");
-            let _ = query.reply_err(err.to_string()).await;
-            return Ok(());
+            return Self::reply_membership(
+                &query,
+                ctx,
+                MembershipResponse::Rejected {
+                    reason: err.to_string(),
+                },
+            )
+            .await;
         }
 
         if let Err(err) = ctx
             .session
             .inner()
-            .put(ctx.mls_key_expr.commits()?, payload.clone())
+            .put(ctx.mls_key_expr.commits()?, proposal.clone())
             .encoding(Encoding::APPLICATION_OCTET_STREAM)
             .await
         {
             tracing::warn!(error = %err, "failed to publish remove commit");
-            let _ = query.reply_err(err.to_string()).await;
-            return Ok(());
+            return Self::reply_membership(
+                &query,
+                ctx,
+                MembershipResponse::Rejected {
+                    reason: err.to_string(),
+                },
+            )
+            .await;
         }
-        MembershipService::record_commit(ctx.stored_commits, ctx.max_commit_history, &payload)?;
+        let commit_epoch = MembershipService::get_commit_epoch(&proposal)?;
+        MembershipService::record_commit(ctx.stored_commits, ctx.max_commit_history, &proposal)?;
 
         tracing::debug!("replying to remove request with ack");
-        query
-            .reply(ctx.mls_key_expr.remove()?, Vec::<u8>::new())
-            .await?;
-        Ok(())
+        Self::reply_membership(
+            &query,
+            ctx,
+            MembershipResponse::Applied { commit_epoch },
+        )
+        .await
     }
 
     async fn handle_local_remove(
@@ -782,10 +874,14 @@ impl MembershipOperation {
         let Some((credential_identity, signature_key)) =
             ctx.group.member_auth_material(own_leaf_index).await
         else {
-            let _ = query
-                .reply_err("remove request sender was not found".to_string())
-                .await;
-            return Ok(());
+            return Self::reply_membership(
+                &query,
+                ctx,
+                MembershipResponse::Rejected {
+                    reason: "remove request sender was not found".to_string(),
+                },
+            )
+            .await;
         };
 
         let remove_context = AuthContext {
@@ -799,8 +895,14 @@ impl MembershipOperation {
 
         if let Err(err) = ctx.authentication_service.authorize(&remove_context).await {
             tracing::warn!(error = %err, "remove authorization failed");
-            let _ = query.reply_err(err.to_string()).await;
-            return Ok(());
+            return Self::reply_membership(
+                &query,
+                ctx,
+                MembershipResponse::Rejected {
+                    reason: err.to_string(),
+                },
+            )
+            .await;
         }
 
         if let Err(err) = ctx
@@ -811,24 +913,37 @@ impl MembershipOperation {
             .await
         {
             tracing::warn!(error = %err, "failed to publish remove commit");
-            let _ = query.reply_err(err.to_string()).await;
-            return Ok(());
+            return Self::reply_membership(
+                &query,
+                ctx,
+                MembershipResponse::Rejected {
+                    reason: err.to_string(),
+                },
+            )
+            .await;
         }
+        let commit_epoch = MembershipService::get_commit_epoch(&payload)?;
         MembershipService::record_commit(ctx.stored_commits, ctx.max_commit_history, &payload)?;
 
         tracing::debug!("replying to local remove request with ack");
-        query
-            .reply(ctx.mls_key_expr.remove()?, Vec::<u8>::new())
-            .await?;
-        Ok(())
+        Self::reply_membership(
+            &query,
+            ctx,
+            MembershipResponse::Applied { commit_epoch },
+        )
+        .await
     }
 
     #[tracing::instrument(skip(ctx, query), fields(key_expression = %ctx.key_expr))]
     async fn handle_commit_history(query: Query, ctx: &mut OperationContext<'_>) -> Result<()> {
-        let Some(payload) =
-            MembershipService::payload_or_reply_err(&query, "missing commit history payload").await
-        else {
-            return Ok(());
+        let payload = match query.payload() {
+            Some(payload) => payload.to_bytes().to_vec(),
+            None => {
+                let _ = query
+                    .reply_err("missing commit history payload".to_string())
+                    .await;
+                return Ok(());
+            }
         };
 
         let commit_request: CommitHistoryRequest = match postcard::from_bytes(&payload) {
@@ -866,16 +981,6 @@ mod tests {
             epoch,
             bytes: payload.to_vec(),
         }
-    }
-
-    #[test]
-    fn commit_history_keyexpr_uses_dedicated_endpoint() {
-        let base: OwnedKeyExpr = "test/group".parse().unwrap();
-
-        assert_eq!(
-            MlsKeyExpr::new(&base).commit_history().unwrap().as_str(),
-            "test/group/mls/commit_history"
-        );
     }
 
     #[test]

@@ -1,13 +1,13 @@
 //! Client-side self-leave flow for an MLS group.
 //!
 //! This module creates a local MLS leave proposal, submits it to the
-//! membership service on `{key_expr}/mls/leave`, and waits for the membership
+//! membership service on `{key_expr}/mls/membership`, and waits for the membership
 //! service acknowledgement.
 
 use zenoh::key_expr::OwnedKeyExpr;
 
 use crate::error::Result;
-use crate::membership::{keyexprs::MlsKeyExpr, retry_pending_proposal};
+use crate::membership::{protocol::MembershipRequest, retry_pending_proposal};
 use crate::{Error, MlsSession};
 
 /// Requests that the membership service remove the local member from the MLS
@@ -27,8 +27,9 @@ pub(crate) async fn request_leave(session: &MlsSession, key_expr: &OwnedKeyExpr)
     retry_pending_proposal(
         session,
         &group,
-        MlsKeyExpr::new(key_expr).leave()?,
+        key_expr,
         "leave",
+        |proposal| MembershipRequest::Leave { proposal },
         move || {
             let group = group_for_proposal.clone();
             let session = session_for_proposal.clone();

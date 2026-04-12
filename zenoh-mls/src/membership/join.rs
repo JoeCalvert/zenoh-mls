@@ -11,8 +11,10 @@ use zenoh::key_expr::OwnedKeyExpr;
 
 use crate::membership::{
     decode_protocol_message,
-    keyexprs::MlsKeyExpr,
-    protocol::{CommitHistoryRequest, CommitHistoryResponse, JoinRequest, JoinResponse},
+    protocol::{
+        CommitHistoryRequest, CommitHistoryResponse, MembershipRequest, MembershipResponse,
+        MlsKeyExpr,
+    },
 };
 use crate::{Error, MlsSession, Result, mls::group::GroupState};
 use openmls::prelude::tls_codec::Serialize;
@@ -65,8 +67,8 @@ pub(crate) async fn join_group(
 
 /// Query the group's join endpoint in order to get a Welcome.
 ///
-/// Sends a serialized [`JoinRequest`] containing the local `KeyPackage` and
-/// application auth payload to `{key_expr}/mls/join`.
+/// Sends a serialized [`MembershipRequest::Join`] containing the local `KeyPackage` and
+/// application auth payload to `{key_expr}/mls/membership`.
 /// If a membership service is listening for the key expression and authorizes
 /// the request, it returns the corresponding Welcome.
 ///
@@ -94,16 +96,16 @@ pub(crate) async fn query_for_welcome(
         .tls_serialize_detached()
         .map_err(Error::TlsSerialization)?;
 
-    let payload = postcard::to_stdvec(&JoinRequest {
+    let payload = postcard::to_stdvec(&MembershipRequest::Join {
         key_package: key_package_bytes,
         auth_data: auth_data.to_vec(),
     })
     .map_err(|err| Error::UnexpectedMessageType(err.to_string()))?;
 
-    tracing::debug!("sending query with KeyPackage to mls/join");
+    tracing::debug!("sending join request to membership service");
     let replies = session
         .inner()
-        .get(mls_keyexpr.join()?)
+        .get(mls_keyexpr.membership()?)
         .payload(payload)
         .timeout(timeout_duration)
         .await?;
@@ -112,14 +114,19 @@ pub(crate) async fn query_for_welcome(
         match reply.result() {
             Ok(sample) => {
                 let payload = sample.payload().to_bytes();
-                let join_response: JoinResponse = postcard::from_bytes(&payload)
+                let response: MembershipResponse = postcard::from_bytes(&payload)
                     .map_err(|err| Error::UnexpectedMessageType(err.to_string()))?;
 
-                match join_response {
-                    JoinResponse::Welcome(payload) => {
-                        let (mls_message, ratchet_tree): (MlsMessageIn, RatchetTreeIn) =
-                            <(MlsMessageIn, RatchetTreeIn)>::tls_deserialize_exact_bytes(&payload)
-                                .map_err(Error::TlsDeserialization)?;
+                match response {
+                    MembershipResponse::Joined {
+                        welcome,
+                        ratchet_tree,
+                        ..
+                    } => {
+                        let mls_message = MlsMessageIn::tls_deserialize_exact_bytes(&welcome)
+                            .map_err(Error::TlsDeserialization)?;
+                        let ratchet_tree = RatchetTreeIn::tls_deserialize_exact_bytes(&ratchet_tree)
+                            .map_err(Error::TlsDeserialization)?;
 
                         let MlsMessageBodyIn::Welcome(welcome) = mls_message.extract() else {
                             return Err(Error::UnexpectedMessageType(
@@ -129,8 +136,13 @@ pub(crate) async fn query_for_welcome(
 
                         return Ok(WelcomeQueryResult::Welcome(welcome, ratchet_tree));
                     }
-                    JoinResponse::Denied(reason) => {
+                    MembershipResponse::Rejected { reason } => {
                         return Err(Error::AuthorizationDenied(reason));
+                    }
+                    MembershipResponse::Applied { .. } => {
+                        return Err(Error::UnexpectedMessageType(
+                            "Expected Joined membership response".to_string(),
+                        ));
                     }
                 }
             }

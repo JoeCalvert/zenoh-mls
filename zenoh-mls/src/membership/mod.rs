@@ -3,7 +3,7 @@ use std::{future::Future, pin::Pin, time::Duration};
 use crate::{
     MlsSession,
     error::{Error, Result},
-    membership::keyexprs::MlsKeyExpr,
+    membership::protocol::{MembershipRequest, MembershipResponse, MlsKeyExpr},
     mls::group::GroupState,
 };
 use openmls::prelude::tls_codec::{Deserialize, Serialize};
@@ -29,7 +29,6 @@ pub(crate) mod update;
 pub(crate) mod commit_sync;
 pub(crate) mod service;
 
-pub(crate) mod keyexprs;
 pub(crate) mod protocol;
 
 /// Decodes a wire-format MLS message into a [`ProtocolMessage`].
@@ -55,8 +54,9 @@ pub(crate) fn decode_protocol_message(
 pub(crate) async fn retry_pending_commit<F>(
     session: &MlsSession,
     group: &GroupState,
-    endpoint: OwnedKeyExpr,
+    key_expr: &OwnedKeyExpr,
     operation_name: &'static str,
+    to_request: impl Fn(Vec<u8>) -> MembershipRequest,
     create_commit: F,
 ) -> Result<()>
 where
@@ -65,9 +65,10 @@ where
     retry_membership_request(
         session,
         group,
-        endpoint,
+        key_expr,
         operation_name,
         PendingState::Commit,
+        to_request,
         create_commit,
     )
     .await
@@ -76,8 +77,9 @@ where
 pub(crate) async fn retry_pending_proposal<F>(
     session: &MlsSession,
     group: &GroupState,
-    endpoint: OwnedKeyExpr,
+    key_expr: &OwnedKeyExpr,
     operation_name: &'static str,
+    to_request: impl Fn(Vec<u8>) -> MembershipRequest,
     create_proposal: F,
 ) -> Result<()>
 where
@@ -86,9 +88,10 @@ where
     retry_membership_request(
         session,
         group,
-        endpoint,
+        key_expr,
         operation_name,
         PendingState::Proposal,
+        to_request,
         create_proposal,
     )
     .await
@@ -97,9 +100,10 @@ where
 async fn retry_membership_request<F>(
     session: &MlsSession,
     group: &GroupState,
-    endpoint: OwnedKeyExpr,
+    key_expr: &OwnedKeyExpr,
     operation_name: &'static str,
     pending_state: PendingState,
+    to_request: impl Fn(Vec<u8>) -> MembershipRequest,
     mut create_message: F,
 ) -> Result<()>
 where
@@ -113,10 +117,9 @@ where
         let message_bytes = message
             .tls_serialize_detached()
             .map_err(Error::TlsSerialization)?;
+        let request = to_request(message_bytes);
 
-        match send_membership_request(session, endpoint.clone(), message_bytes, operation_name)
-            .await
-        {
+        match send_membership_request(session, key_expr, request, operation_name).await {
             Ok(()) => {
                 if let PendingState::Commit = pending_state {
                     group.merge_pending_commit(session.provider()).await?;
@@ -139,14 +142,18 @@ where
 
 async fn send_membership_request(
     session: &MlsSession,
-    endpoint: OwnedKeyExpr,
-    payload: Vec<u8>,
+    key_expr: &OwnedKeyExpr,
+    request: MembershipRequest,
     operation_name: &'static str,
 ) -> Result<()> {
-    tracing::debug!("sending query to {operation_name} group");
+    let mls_keyexpr = MlsKeyExpr::new(key_expr);
+    let payload = postcard::to_stdvec(&request)
+        .map_err(|err| Error::UnexpectedMessageType(err.to_string()))?;
+
+    tracing::debug!("sending {operation_name} request to membership service");
     let replies = session
         .inner()
-        .get(endpoint)
+        .get(mls_keyexpr.membership()?)
         .payload(payload)
         .await
         .map_err(Error::ZenohGet)?;
@@ -154,10 +161,33 @@ async fn send_membership_request(
     let reply = replies.recv_async().await.map_err(Error::ZenohRecvAsync)?;
 
     match reply.result() {
-        Ok(_) => Ok(()),
-        Err(err) => Err(Error::UnexpectedMessageType(format!(
-            "{operation_name} request failed: {err}"
-        ))),
+        Ok(sample) => {
+            let payload = sample.payload().to_bytes();
+            let response: MembershipResponse = postcard::from_bytes(&payload)
+                .map_err(|err| Error::UnexpectedMessageType(err.to_string()))?;
+
+            match response {
+                MembershipResponse::Applied { .. } => Ok(()),
+                MembershipResponse::Rejected { reason } => Err(Error::UnexpectedMessageType(
+                    format!("{operation_name} request rejected: {reason}"),
+                )),
+                MembershipResponse::Joined { .. } => Err(Error::UnexpectedMessageType(format!(
+                    "{operation_name} request received join response"
+                ))),
+            }
+        }
+        Err(err) => {
+            let error_payload = err.payload().to_bytes();
+            let error_message = String::from_utf8_lossy(&error_payload);
+            let error_message = error_message.trim();
+            let message = if error_message.is_empty() {
+                format!("{operation_name} request failed: {err}")
+            } else {
+                format!("{operation_name} request failed: {error_message}")
+            };
+
+            Err(Error::UnexpectedMessageType(message))
+        }
     }
 }
 

@@ -1,7 +1,7 @@
 //! Client-side member removal flow for an MLS group.
 //!
 //! This module creates a local MLS remove commit, submits it to the membership
-//! service on `{key_expr}/mls/remove`, and waits for the membership service
+//! service on `{key_expr}/mls/membership`, and waits for the membership service
 //! acknowledgement.
 
 use openmls::prelude::LeafNodeIndex;
@@ -10,7 +10,7 @@ use zenoh::key_expr::OwnedKeyExpr;
 use crate::{
     MlsSession,
     error::{Error, Result},
-    membership::keyexprs::MlsKeyExpr,
+    membership::protocol::MembershipRequest,
     membership::retry_pending_commit,
 };
 
@@ -35,8 +35,9 @@ pub(crate) async fn request_removal(
     retry_pending_commit(
         session,
         &group,
-        MlsKeyExpr::new(key_expr).remove()?,
+        key_expr,
         "remove",
+        |proposal| MembershipRequest::Remove { proposal },
         move || {
             let group = group_for_commit.clone();
             let session = session_for_commit.clone();

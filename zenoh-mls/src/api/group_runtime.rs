@@ -11,9 +11,7 @@ use zenoh::key_expr::OwnedKeyExpr;
 use crate::{
     AuthService, MlsSession,
     error::Result,
-    membership::{
-        commit_sync::CommitSync, leave::request_leave, membership_service::MembershipService,
-    },
+    membership::{commit_sync::CommitSync, leave::request_leave, service::MembershipService},
     mls::group::GroupState,
 };
 

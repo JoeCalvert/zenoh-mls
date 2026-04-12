@@ -17,7 +17,7 @@ pub(crate) enum MembershipRequest {
     Leave {
         proposal: Vec<u8>,
     },
-    SelfUpdate {
+    Update {
         proposal: Vec<u8>,
     },
     Remove {

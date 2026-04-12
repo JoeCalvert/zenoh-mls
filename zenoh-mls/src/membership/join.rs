@@ -271,6 +271,11 @@ async fn replay_commit(
         .await?;
 
     match processed_message.into_content() {
+        ProcessedMessageContent::ProposalMessage(proposal) => {
+            group
+                .store_pending_proposal(session.provider(), *proposal)
+                .await?;
+        }
         ProcessedMessageContent::StagedCommitMessage(commit) => {
             if commit.self_removed() {
                 return Err(Error::UnexpectedMessageType(
@@ -284,7 +289,7 @@ async fn replay_commit(
         }
         _ => {
             return Err(Error::UnexpectedMessageType(
-                "Expected StagedCommitMessage".to_string(),
+                "Expected ProposalMessage or StagedCommitMessage".to_string(),
             ));
         }
     }

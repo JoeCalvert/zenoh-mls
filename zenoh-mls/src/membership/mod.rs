@@ -1,5 +1,6 @@
 pub(crate) mod create;
 
+pub(crate) mod batch;
 pub(crate) mod join;
 pub(crate) mod leave;
 pub(crate) mod remove;

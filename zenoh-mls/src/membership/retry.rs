@@ -16,33 +16,6 @@ use crate::{
 const NUM_RETRIES: usize = 3;
 const BASE_DELAY: u64 = 50;
 
-#[derive(Clone, Copy)]
-enum PendingState {
-    Commit,
-    Proposal,
-}
-
-pub(crate) async fn retry_pending_commit<F>(
-    session: &MlsSession,
-    group: &GroupState,
-    key_expr: &OwnedKeyExpr,
-    to_request: impl Fn(Vec<u8>) -> MembershipRequest,
-    create_commit: F,
-) -> Result<()>
-where
-    F: FnMut() -> Pin<Box<dyn Future<Output = Result<MlsMessageOut>>>>,
-{
-    retry_membership_request(
-        session,
-        group,
-        key_expr,
-        PendingState::Commit,
-        to_request,
-        create_commit,
-    )
-    .await
-}
-
 pub(crate) async fn retry_pending_proposal<F>(
     session: &MlsSession,
     group: &GroupState,
@@ -53,22 +26,13 @@ pub(crate) async fn retry_pending_proposal<F>(
 where
     F: FnMut() -> Pin<Box<dyn Future<Output = Result<MlsMessageOut>>>>,
 {
-    retry_membership_request(
-        session,
-        group,
-        key_expr,
-        PendingState::Proposal,
-        to_request,
-        create_proposal,
-    )
-    .await
+    retry_membership_request(session, group, key_expr, to_request, create_proposal).await
 }
 
 async fn retry_membership_request<F>(
     session: &MlsSession,
     group: &GroupState,
     key_expr: &OwnedKeyExpr,
-    pending_state: PendingState,
     to_request: impl Fn(Vec<u8>) -> MembershipRequest,
     mut create_message: F,
 ) -> Result<()>
@@ -88,9 +52,6 @@ where
 
         match send_membership_request(session, key_expr, request).await {
             Ok(()) => {
-                if let PendingState::Commit = pending_state {
-                    group.merge_pending_commit(session.provider()).await?;
-                }
                 tracing::info!("{operation_name} attempt {attempt} completed successfully");
                 return Ok(());
             }
@@ -99,7 +60,7 @@ where
                     "{operation_name} attempt {attempt} failed: {err}, clearing pending MLS state and retrying..."
                 );
                 last_err = Some(err);
-                clear_and_backoff(group, session, pending_state, i).await?;
+                clear_and_backoff(group, session, i).await?;
             }
         }
     }
@@ -158,16 +119,8 @@ async fn send_membership_request(
     }
 }
 
-async fn clear_and_backoff(
-    group: &GroupState,
-    session: &MlsSession,
-    pending_state: PendingState,
-    attempt: usize,
-) -> Result<()> {
-    match pending_state {
-        PendingState::Commit => group.clear_pending_commit(session.provider()).await?,
-        PendingState::Proposal => group.clear_pending_proposals(session.provider()).await?,
-    }
+async fn clear_and_backoff(group: &GroupState, session: &MlsSession, attempt: usize) -> Result<()> {
+    group.clear_pending_proposals(session.provider()).await?;
 
     if attempt + 1 < NUM_RETRIES {
         tokio::time::sleep(Duration::from_millis(

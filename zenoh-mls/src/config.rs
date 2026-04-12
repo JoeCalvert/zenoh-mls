@@ -16,7 +16,7 @@ pub struct ZenohMlsConfig {
     pub ciphersuite: ConfigCiphersuite,
     /// Time, in milliseconds, to wait for membership-service join replies.
     pub join_query_timeout: u16,
-    /// Maximum number of membership commits retained in memory for replay.
+    /// Maximum number of membership MLS messages retained in memory for replay.
     pub max_commit_history: usize,
 }
 

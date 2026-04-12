@@ -1,4 +1,4 @@
-//! Commit-history storage served by the membership service.
+//! MLS message history served by the membership service.
 
 use std::collections::VecDeque;
 
@@ -11,17 +11,17 @@ use crate::membership::protocol::{
 };
 use crate::mls::group::GroupState;
 
-// `epoch` is the commit message epoch. A member at epoch N needs the commit
-// tagged with epoch N to advance to epoch N + 1.
+// `epoch` is the MLS message epoch. A member at epoch N needs the proposal
+// messages and commit tagged with epoch N to advance to epoch N + 1.
 #[derive(Debug)]
-struct StoredCommit {
+struct StoredMessage {
     epoch: u64,
     bytes: Vec<u8>,
 }
 
 pub(crate) struct CommitHistory {
     max_entries: usize,
-    commits: VecDeque<StoredCommit>,
+    commits: VecDeque<StoredMessage>,
 }
 
 impl CommitHistory {
@@ -32,12 +32,12 @@ impl CommitHistory {
         }
     }
 
-    pub(crate) fn record(&mut self, commit_bytes: &[u8]) -> Result<u64> {
-        let epoch = Self::commit_epoch(commit_bytes)?;
+    pub(crate) fn record(&mut self, message_bytes: &[u8]) -> Result<u64> {
+        let epoch = Self::message_epoch(message_bytes)?;
 
-        self.push(StoredCommit {
+        self.push(StoredMessage {
             epoch,
-            bytes: commit_bytes.to_vec(),
+            bytes: message_bytes.to_vec(),
         });
 
         Ok(epoch)
@@ -79,9 +79,9 @@ impl CommitHistory {
         Ok(())
     }
 
-    /// Keeps the bounded commit cache aligned with the newest published epoch.
-    fn push(&mut self, stored_commit: StoredCommit) {
-        self.commits.push_back(stored_commit);
+    /// Keeps the bounded MLS message cache aligned with the newest published epoch.
+    fn push(&mut self, stored_message: StoredMessage) {
+        self.commits.push_back(stored_message);
 
         while self.commits.len() > self.max_entries {
             self.commits.pop_front();
@@ -130,9 +130,9 @@ impl CommitHistory {
         }
     }
 
-    /// Extracts the MLS epoch encoded in a serialized commit message.
-    fn commit_epoch(commit: &[u8]) -> Result<u64> {
-        let message = decode_protocol_message(commit)?;
+    /// Extracts the MLS epoch encoded in a serialized MLS message.
+    fn message_epoch(message_bytes: &[u8]) -> Result<u64> {
+        let message = decode_protocol_message(message_bytes)?;
         Ok(message.epoch().as_u64())
     }
 }
@@ -146,8 +146,8 @@ mod tests {
     use crate::config::ConfigCiphersuite;
     use crate::mls::identity::MlsIdentity;
 
-    fn stored_commit(epoch: u64, payload: &[u8]) -> StoredCommit {
-        StoredCommit {
+    fn stored_message(epoch: u64, payload: &[u8]) -> StoredMessage {
+        StoredMessage {
             epoch,
             bytes: payload.to_vec(),
         }
@@ -157,7 +157,10 @@ mod tests {
     fn response_returns_missing_commits_from_current_epoch() {
         let commit_history = CommitHistory {
             max_entries: 2,
-            commits: VecDeque::from([stored_commit(3, b"commit-3"), stored_commit(4, b"commit-4")]),
+            commits: VecDeque::from([
+                stored_message(3, b"commit-3"),
+                stored_message(4, b"commit-4"),
+            ]),
         };
 
         let response = commit_history.response(3, 5);
@@ -176,7 +179,10 @@ mod tests {
     fn response_reports_unavailable_when_request_is_too_old() {
         let commit_history = CommitHistory {
             max_entries: 2,
-            commits: VecDeque::from([stored_commit(4, b"commit-4"), stored_commit(5, b"commit-5")]),
+            commits: VecDeque::from([
+                stored_message(4, b"commit-4"),
+                stored_message(5, b"commit-5"),
+            ]),
         };
 
         let response = commit_history.response(3, 6);
@@ -197,9 +203,9 @@ mod tests {
     fn push_prunes_oldest_entries() {
         let mut commit_history = CommitHistory::new(2);
 
-        commit_history.push(stored_commit(1, b"one"));
-        commit_history.push(stored_commit(2, b"two"));
-        commit_history.push(stored_commit(3, b"three"));
+        commit_history.push(stored_message(1, b"one"));
+        commit_history.push(stored_message(2, b"two"));
+        commit_history.push(stored_message(3, b"three"));
 
         let epochs: Vec<u64> = commit_history
             .commits
@@ -210,7 +216,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn commit_epoch_matches_group_epoch_before_merge() {
+    async fn message_epoch_matches_group_epoch_before_merge() {
         let provider = OpenMlsRustCrypto::default();
         let creator = MlsIdentity::new(
             &provider,
@@ -246,7 +252,7 @@ mod tests {
         let commit_bytes = commit.tls_serialize_detached().unwrap();
 
         assert_eq!(
-            CommitHistory::commit_epoch(&commit_bytes).unwrap(),
+            CommitHistory::message_epoch(&commit_bytes).unwrap(),
             epoch_before_commit
         );
     }

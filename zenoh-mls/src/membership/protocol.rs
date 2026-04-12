@@ -60,6 +60,7 @@ pub(crate) struct CommitHistoryRequest {
 #[derive(SerdeSerialize, Deserialize)]
 pub(crate) enum CommitHistoryResponse {
     Commits {
+        /// Serialized MLS proposal and commit messages in publication order.
         commits: Vec<Vec<u8>>,
     },
     Unavailable {

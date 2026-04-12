@@ -133,6 +133,13 @@ impl CommitSync {
             .await?;
 
         match processed_message.into_content() {
+            ProcessedMessageContent::ProposalMessage(proposal) => {
+                group
+                    .store_pending_proposal(session.provider(), *proposal)
+                    .await?;
+                tracing::debug!("stored remote proposal");
+                Ok(())
+            }
             ProcessedMessageContent::StagedCommitMessage(commit) => {
                 let self_removed = commit.self_removed();
                 group
@@ -147,7 +154,7 @@ impl CommitSync {
                 Ok(())
             }
             _ => Err(Error::UnexpectedMessageType(
-                "Expected StagedCommitMessage".to_string(),
+                "Expected ProposalMessage or StagedCommitMessage".to_string(),
             )),
         }
     }

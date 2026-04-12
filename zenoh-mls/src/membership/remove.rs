@@ -1,6 +1,6 @@
 //! Client-side member removal flow for an MLS group.
 //!
-//! This module creates a local MLS remove commit, submits it to the membership
+//! This module creates a local MLS remove proposal, submits it to the membership
 //! service on `{key_expr}/mls/membership`, and waits for the membership service
 //! acknowledgement.
 
@@ -11,15 +11,15 @@ use crate::{
     MlsSession,
     error::{Error, Result},
     membership::protocol::MembershipRequest,
-    membership::retry::retry_pending_commit,
+    membership::retry::retry_pending_proposal,
 };
 
-/// Requests that the membership service authorize and fan out a remove commit.
+/// Requests that the membership service authorize and fan out a remove proposal.
 #[tracing::instrument(skip(session), fields(key_expression = %key_expr))]
 pub(crate) async fn request_removal(
     session: &MlsSession,
     key_expr: &OwnedKeyExpr,
-    members: &[LeafNodeIndex],
+    member: LeafNodeIndex,
 ) -> Result<()> {
     let group = session
         .get_group(key_expr)
@@ -29,27 +29,24 @@ pub(crate) async fn request_removal(
             key_expr
         )))?;
 
-    let members = members.to_vec();
-    let group_for_commit = group.clone();
-    let session_for_commit = session.clone();
-    retry_pending_commit(
+    let group_for_proposal = group.clone();
+    let session_for_proposal = session.clone();
+    retry_pending_proposal(
         session,
         &group,
         key_expr,
         |proposal| MembershipRequest::Remove { proposal },
         move || {
-            let group = group_for_commit.clone();
-            let session = session_for_commit.clone();
-            let members = members.clone();
+            let group = group_for_proposal.clone();
+            let session = session_for_proposal.clone();
             Box::pin(async move {
-                let (commit, _welcome_option, _group_info) = group
-                    .remove_members(
+                group
+                    .propose_remove_member(
                         session.provider(),
                         session.identity().signature_keys(),
-                        &members,
+                        member,
                     )
-                    .await?;
-                Ok(commit)
+                    .await
             })
         },
     )

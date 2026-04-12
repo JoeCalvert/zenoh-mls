@@ -11,7 +11,7 @@ use crate::membership::create::create_group;
 use crate::membership::join::join_group;
 use crate::membership::protocol::MlsKeyExpr;
 use crate::membership::remove::request_removal;
-use crate::membership::update::commit_self_update;
+use crate::membership::update::request_self_update;
 use crate::{
     AuthService, api::publisher::MlsPublisher, api::subscriber::MlsSubscriber,
     config::ZenohMlsConfig, mls::group::GroupState, mls::identity::MlsIdentity,
@@ -283,8 +283,8 @@ impl MlsSession {
     /// Removes a group member identified by their MLS credential bytes.
     ///
     /// This resolves the provided identity to a leaf index in the local group
-    /// view and asks the membership service to create and
-    /// publish a remove commit.
+    /// view, sends a remove proposal to the membership service, and waits for
+    /// the proposal to be included in a batch commit.
     ///
     /// # Arguments
     ///
@@ -296,7 +296,7 @@ impl MlsSession {
     /// Returns an error if:
     /// - The group is not found
     /// - No member with the given identity exists in the group
-    /// - The remove commit cannot be created, merged, or published
+    /// - The remove proposal cannot be created or batched
     #[tracing::instrument(skip(self, identity))]
     pub async fn remove_member(&self, key_expr: &OwnedKeyExpr, identity: &[u8]) -> Result<()> {
         tracing::debug!(key_expression = %key_expr, "removing group member");
@@ -318,7 +318,7 @@ impl MlsSession {
                     identity, key_expr
                 )))?;
 
-        request_removal(self, key_expr, &[leaf_index]).await
+        request_removal(self, key_expr, leaf_index).await
     }
 
     /// Rotates this member's key package inside the local MLS group.
@@ -326,7 +326,7 @@ impl MlsSession {
     pub async fn update_own_key_package(&self, key_expr: &OwnedKeyExpr) -> Result<()> {
         tracing::debug!(key_expression = %key_expr, "updating own group member");
 
-        commit_self_update(self, key_expr).await?;
+        request_self_update(self, key_expr).await?;
         Ok(())
     }
 

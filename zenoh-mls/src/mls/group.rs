@@ -178,6 +178,18 @@ impl GroupState {
         Ok((commit, welcome_option, group_info))
     }
 
+    /// Creates a proposal to remove a member from the group.
+    pub async fn propose_remove_member(
+        &self,
+        provider: &OpenMlsRustCrypto,
+        signer: &SignatureKeyPair,
+        member: LeafNodeIndex,
+    ) -> Result<MlsMessageOut> {
+        let mut group = self.inner.write().await;
+        let (proposal, _proposal_ref) = group.propose_remove_member(provider, signer, member)?;
+        Ok(proposal)
+    }
+
     /// Creates a commit for the local member to leave the group.
     ///
     /// # Arguments
@@ -221,6 +233,18 @@ impl GroupState {
         let (commit, welcome, group_info) = message_bundle.into_contents();
 
         Ok((commit, welcome, group_info))
+    }
+
+    /// Creates a proposal for the local member to update its leaf node.
+    pub async fn propose_self_update(
+        &self,
+        provider: &OpenMlsRustCrypto,
+        signer: &SignatureKeyPair,
+    ) -> Result<MlsMessageOut> {
+        let mut group = self.inner.write().await;
+        let (proposal, _proposal_ref) =
+            group.propose_self_update(provider, signer, LeafNodeParameters::default())?;
+        Ok(proposal)
     }
 
     /// Stores a queued proposal in the group's pending proposal queue.
@@ -307,6 +331,12 @@ impl GroupState {
             .clear_pending_proposals(provider.storage())
             .map_err(|e| Error::Storage(Box::new(e)))?;
         Ok(())
+    }
+
+    /// Returns whether the local group currently has queued proposals.
+    pub async fn has_pending_proposals(&self) -> bool {
+        let group = self.inner.read().await;
+        group.has_pending_proposals()
     }
 
     /// Returns whether the local group currently has a pending commit.

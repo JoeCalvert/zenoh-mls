@@ -369,6 +369,28 @@ impl MlsSession {
         self.runtimes.write().await.remove(key_expr)
     }
 
+    /// Removes the runtime for `key_expr` if it still owns `group`.
+    ///
+    /// This is used by background workers that hold a cloned `GroupState`.
+    /// A worker can outlive removal and rejoin, so removing by key alone could
+    /// otherwise discard a newer runtime for the same key expression.
+    pub(crate) async fn remove_runtime_for_group(
+        &self,
+        key_expr: &OwnedKeyExpr,
+        group: &GroupState,
+    ) -> Option<Arc<GroupRuntime>> {
+        let mut runtimes = self.runtimes.write().await;
+        let should_remove = runtimes
+            .get(key_expr)
+            .is_some_and(|runtime| runtime.group().ptr_eq(group));
+
+        if should_remove {
+            runtimes.remove(key_expr)
+        } else {
+            None
+        }
+    }
+
     /// Releases one local reference to a joined group.
     ///
     /// When the final local reference is dropped, this requests a leave from

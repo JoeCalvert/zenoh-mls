@@ -28,6 +28,11 @@ pub(crate) struct CommitSync {
     task_handle: JoinHandle<()>,
 }
 
+enum CommitProcessOutcome {
+    Continue,
+    LocalMemberRemoved,
+}
+
 // CommitSync monitors commits on a given group and updates local MlsGroups accordingly
 impl CommitSync {
     /// Spawns a new commit synchronizer from an already-declared subscriber.
@@ -65,24 +70,28 @@ impl CommitSync {
 
         let task_handle = tokio::spawn(async move {
             while let Ok(sample) = sub.recv_async().await {
-                if let Err(e) = Self::process_commit(&session, &key_expr, &group, sample).await {
-                    if matches!(
-                        e,
-                        Error::ProcessMessage(ProcessMessageError::ValidationError(
-                            ValidationError::CannotDecryptOwnMessage
-                        ))
-                    ) || matches!(
-                        e,
-                        Error::ProcessMessage(ProcessMessageError::ValidationError(
-                            ValidationError::WrongEpoch
-                        ))
-                    ) {
-                        tracing::debug!(
-                            key_expression = %key_expr,
-                            "ignoring stale or locally echoed commit in commit sync"
-                        );
-                    } else {
-                        tracing::error!(key_expression = %key_expr, error = %e, "failed to process commit");
+                match Self::process_commit(&session, &key_expr, &group, sample).await {
+                    Ok(CommitProcessOutcome::Continue) => {}
+                    Ok(CommitProcessOutcome::LocalMemberRemoved) => break,
+                    Err(e) => {
+                        if matches!(
+                            e,
+                            Error::ProcessMessage(ProcessMessageError::ValidationError(
+                                ValidationError::CannotDecryptOwnMessage
+                            ))
+                        ) || matches!(
+                            e,
+                            Error::ProcessMessage(ProcessMessageError::ValidationError(
+                                ValidationError::WrongEpoch
+                            ))
+                        ) {
+                            tracing::debug!(
+                                key_expression = %key_expr,
+                                "ignoring stale or locally echoed commit in commit sync"
+                            );
+                        } else {
+                            tracing::error!(key_expression = %key_expr, error = %e, "failed to process commit");
+                        }
                     }
                 }
             }
@@ -116,7 +125,7 @@ impl CommitSync {
         key_expr: &OwnedKeyExpr,
         group: &GroupState,
         sample: Sample,
-    ) -> Result<()> {
+    ) -> Result<CommitProcessOutcome> {
         let payload = sample.payload().to_bytes();
         let protocol_message = decode_protocol_message(&payload)?;
 
@@ -125,7 +134,7 @@ impl CommitSync {
             && public_message.sender() == &Sender::Member(own_leaf_index)
         {
             tracing::trace!("ignoring locally originated commit");
-            return Ok(());
+            return Ok(CommitProcessOutcome::Continue);
         }
 
         let processed_message = group
@@ -138,7 +147,7 @@ impl CommitSync {
                     .store_pending_proposal(session.provider(), *proposal)
                     .await?;
                 tracing::debug!("stored remote proposal");
-                Ok(())
+                Ok(CommitProcessOutcome::Continue)
             }
             ProcessedMessageContent::StagedCommitMessage(commit) => {
                 let self_removed = commit.self_removed();
@@ -147,11 +156,14 @@ impl CommitSync {
                     .await?;
                 if self_removed {
                     tracing::debug!("processed commit removed local member from group");
-                    session.remove_runtime(key_expr).await;
+                    if let Some(runtime) = session.remove_runtime_for_group(key_expr, group).await {
+                        runtime.disable().await;
+                    }
+                    Ok(CommitProcessOutcome::LocalMemberRemoved)
                 } else {
                     tracing::debug!("processed remote staged commit");
+                    Ok(CommitProcessOutcome::Continue)
                 }
-                Ok(())
             }
             _ => Err(Error::UnexpectedMessageType(
                 "Expected ProposalMessage or StagedCommitMessage".to_string(),

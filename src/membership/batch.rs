@@ -520,7 +520,6 @@ impl BatchWorker {
                     self.session.identity().signature_keys(),
                 )
                 .await
-                .map(|(commit, welcome, group_info)| (commit, welcome, group_info))
         } else {
             self.group
                 .add_members(

@@ -21,26 +21,11 @@ use util::{init_tracing, prompt_user};
 use zenoh_mls::{AllowAllAuthService, AuthService, MlsPublisher, MlsSession, MlsSubscriber};
 
 const KEY_EXPR: &str = "test/concurrent-pubsub";
-const PUB1_CONFIG: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/examples/topology/pub1.json5"
-);
-const PUB2_CONFIG: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/examples/topology/pub2.json5"
-);
-const SUB1_CONFIG: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/examples/topology/sub1.json5"
-);
-const SUB2_CONFIG: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/examples/topology/sub2.json5"
-);
-const SUB3_CONFIG: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/examples/topology/sub3.json5"
-);
+const PUB1_CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/topology/pub1.json5");
+const PUB2_CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/topology/pub2.json5");
+const SUB1_CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/topology/sub1.json5");
+const SUB2_CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/topology/sub2.json5");
+const SUB3_CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/topology/sub3.json5");
 const JOIN_RETRY_DELAY: Duration = Duration::from_millis(250);
 
 struct Node {

@@ -42,6 +42,11 @@ impl GroupState {
         })
     }
 
+    /// Returns true if both handles point at the same local group state.
+    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
     /// Creates a new MLS group with the configured ciphersuite.
     ///
     /// # Arguments

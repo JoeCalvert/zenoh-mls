@@ -1,29 +1,80 @@
 use std::{
+    process::Command as ProcessCommand,
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use clap::{Parser, ValueEnum};
+use clap::{Parser, Subcommand, ValueEnum};
+use comfy_table::{ContentArrangement, Table, presets::UTF8_FULL};
+use futures::future::join_all;
 use openmls::prelude::ProcessedMessageContent;
-use tokio::{join, task::JoinSet};
+use serde::{Deserialize, Serialize};
+use tokio::task::JoinSet;
 use zenoh::{Config, key_expr::OwnedKeyExpr};
 use zenoh_mls::{AllowAllAuthService, MlsSession, ZenohMlsConfig};
 
-#[derive(Copy, Clone, Debug, ValueEnum)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize, ValueEnum)]
 enum Scenario {
     Saturated,
     Sequential,
 }
 
-#[derive(Copy, Clone, Debug, ValueEnum)]
+impl Scenario {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Saturated => "saturated",
+            Self::Sequential => "sequential",
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize, ValueEnum)]
 enum Transport {
-    BaseZenoh,
+    Zenoh,
     ZenohMls,
+}
+
+impl Transport {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Zenoh => "zenoh",
+            Self::ZenohMls => "zenoh-mls",
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
+enum PayloadPreset {
+    Small,
+    Medium,
+    Large,
+}
+
+impl PayloadPreset {
+    fn bytes(self) -> usize {
+        match self {
+            Self::Small => 32,
+            Self::Medium => 256,
+            Self::Large => 1024,
+        }
+    }
 }
 
 #[derive(Debug, Parser)]
 #[command(name = "benchmarks")]
-struct Args {
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    Run(RunArgs),
+    Matrix(MatrixArgs),
+}
+
+#[derive(Debug, Parser)]
+struct RunArgs {
     #[arg(long, value_enum)]
     scenario: Scenario,
 
@@ -40,6 +91,45 @@ struct Args {
     payload_bytes: usize,
 
     #[arg(long)]
+    messages: usize,
+
+    #[arg(long, default_value_t = false, hide = true)]
+    json: bool,
+}
+
+#[derive(Debug, Parser)]
+struct MatrixArgs {
+    #[arg(
+        long,
+        value_enum,
+        value_delimiter = ',',
+        default_value = "saturated,sequential"
+    )]
+    scenarios: Vec<Scenario>,
+
+    #[arg(
+        long,
+        value_enum,
+        value_delimiter = ',',
+        default_value = "zenoh,zenoh-mls"
+    )]
+    transports: Vec<Transport>,
+
+    #[arg(
+        long,
+        value_enum,
+        value_delimiter = ',',
+        default_value = "small,medium,large"
+    )]
+    payloads: Vec<PayloadPreset>,
+
+    #[arg(long, value_delimiter = ',', default_value = "1,2,4,8")]
+    publishers: Vec<usize>,
+
+    #[arg(long, value_delimiter = ',', default_value = "1,2,4,8")]
+    subscribers: Vec<usize>,
+
+    #[arg(long, default_value_t = 100)]
     messages: usize,
 }
 
@@ -58,17 +148,11 @@ struct BenchConfig {
     messages: usize,
 }
 
-impl TryFrom<Args> for BenchConfig {
+impl TryFrom<RunArgs> for BenchConfig {
     type Error = String;
 
-    fn try_from(args: Args) -> Result<Self, Self::Error> {
-        if args.publishers < 1 {
-            return Err("--publishers must be >= 1".into());
-        }
-
-        if args.subscribers < 1 {
-            return Err("--subscribers must be >= 1".into());
-        }
+    fn try_from(args: RunArgs) -> Result<Self, Self::Error> {
+        validate_topology(args.publishers, args.subscribers)?;
 
         Ok(Self {
             scenario: args.scenario,
@@ -85,27 +169,181 @@ impl TryFrom<Args> for BenchConfig {
 
 #[tokio::main]
 async fn main() {
-    let args = Args::parse();
-    let config = BenchConfig::try_from(args).expect("invalid benchmark configuration");
+    let cli = Cli::parse();
 
-    match config.scenario {
-        Scenario::Saturated => run_saturated_pubsub_benchmark(&config).await,
-        Scenario::Sequential => run_sequential_pubsub_messaging_benchmark(&config).await,
+    match cli.command {
+        Command::Run(args) => {
+            let json = args.json;
+            let config = BenchConfig::try_from(args).expect("invalid benchmark configuration");
+            let result = run_benchmark(&config).await;
+            if json {
+                println!(
+                    "__BENCH_JSON__={}",
+                    serde_json::to_string(&MatrixRow::from_result(&config, &result)).unwrap()
+                );
+            } else {
+                print_result(&config, &result);
+            }
+        }
+        Command::Matrix(args) => run_matrix(args).await,
     }
 }
 
-async fn run_saturated_pubsub_benchmark(config: &BenchConfig) {
-    let payload = vec![0u8; config.payload_bytes];
-    let result = match config.transport {
-        Transport::BaseZenoh => run_saturated_base_pubsub(config, &payload).await,
-        Transport::ZenohMls => run_saturated_mls_pubsub(config, &payload).await,
-    };
+async fn run_matrix(args: MatrixArgs) {
+    validate_matrix_args(&args).expect("invalid matrix benchmark configuration");
 
-    print_result(config, &result);
+    let configs = build_matrix_configs(&args);
+    let total = configs.len();
+    let mut rows = Vec::with_capacity(total);
+
+    for (index, config) in configs.iter().enumerate() {
+        println!(
+            "[{}/{}] scenario={} transport={} payload={} pubs={} subs={} messages={}",
+            index + 1,
+            total,
+            config.scenario.as_str(),
+            config.transport.as_str(),
+            config.payload_bytes,
+            config.topology.publishers,
+            config.topology.subscribers,
+            config.messages,
+        );
+
+        rows.push(run_matrix_case(config));
+    }
+
+    print_matrix_report(&rows);
 }
 
-async fn run_saturated_base_pubsub(config: &BenchConfig, payload: &[u8]) -> BenchResult {
-    let key_expr: OwnedKeyExpr = "bench/pubsub".parse().unwrap();
+fn run_matrix_case(config: &BenchConfig) -> MatrixRow {
+    let exe = std::env::current_exe().expect("failed to resolve current executable path");
+    let output = ProcessCommand::new(exe)
+        .arg("run")
+        .arg("--scenario")
+        .arg(config.scenario.as_str())
+        .arg("--transport")
+        .arg(config.transport.as_str())
+        .arg("--publishers")
+        .arg(config.topology.publishers.to_string())
+        .arg("--subscribers")
+        .arg(config.topology.subscribers.to_string())
+        .arg("--payload-bytes")
+        .arg(config.payload_bytes.to_string())
+        .arg("--messages")
+        .arg(config.messages.to_string())
+        .arg("--json")
+        .output()
+        .expect("failed to execute matrix benchmark case subprocess");
+
+    if !output.status.success() {
+        panic!(
+            "matrix benchmark case failed\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let json_line = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("__BENCH_JSON__="))
+        .expect("matrix benchmark case did not produce a JSON result line");
+
+    serde_json::from_str(json_line).expect("failed to decode matrix benchmark JSON result")
+}
+
+fn validate_topology(publishers: usize, subscribers: usize) -> Result<(), String> {
+    if publishers < 1 {
+        return Err("--publishers must be >= 1".into());
+    }
+
+    if subscribers < 1 {
+        return Err("--subscribers must be >= 1".into());
+    }
+
+    Ok(())
+}
+
+fn validate_matrix_args(args: &MatrixArgs) -> Result<(), String> {
+    if args.scenarios.is_empty() {
+        return Err("--scenarios must not be empty".into());
+    }
+
+    if args.transports.is_empty() {
+        return Err("--transports must not be empty".into());
+    }
+
+    if args.payloads.is_empty() {
+        return Err("--payloads must not be empty".into());
+    }
+
+    if args.publishers.is_empty() {
+        return Err("--publishers must not be empty".into());
+    }
+
+    if args.subscribers.is_empty() {
+        return Err("--subscribers must not be empty".into());
+    }
+
+    for &publishers in &args.publishers {
+        validate_topology(publishers, 1)?;
+    }
+
+    for &subscribers in &args.subscribers {
+        validate_topology(1, subscribers)?;
+    }
+
+    Ok(())
+}
+
+fn build_matrix_configs(args: &MatrixArgs) -> Vec<BenchConfig> {
+    let mut configs = Vec::new();
+
+    for &scenario in &args.scenarios {
+        for &transport in &args.transports {
+            for &payload in &args.payloads {
+                for &publishers in &args.publishers {
+                    for &subscribers in &args.subscribers {
+                        configs.push(BenchConfig {
+                            scenario,
+                            transport,
+                            topology: Topology {
+                                publishers,
+                                subscribers,
+                            },
+                            payload_bytes: payload.bytes(),
+                            messages: args.messages,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    configs
+}
+
+async fn run_benchmark(config: &BenchConfig) -> BenchResult {
+    let payload = vec![0u8; config.payload_bytes];
+
+    match (config.scenario, config.transport) {
+        (Scenario::Saturated, Transport::Zenoh) => {
+            run_saturated_zenoh_pubsub(config, &payload).await
+        }
+        (Scenario::Saturated, Transport::ZenohMls) => {
+            run_saturated_zenoh_mls_pubsub(config, &payload).await
+        }
+        (Scenario::Sequential, Transport::Zenoh) => {
+            run_sequential_zenoh_pubsub(config, &payload).await
+        }
+        (Scenario::Sequential, Transport::ZenohMls) => {
+            run_sequential_zenoh_mls_pubsub(config, &payload).await
+        }
+    }
+}
+
+async fn run_saturated_zenoh_pubsub(config: &BenchConfig, payload: &[u8]) -> BenchResult {
+    let key_expr = benchmark_key_expr(config);
 
     let mut publisher_sessions = Vec::new();
     let mut publishers = Vec::new();
@@ -126,7 +364,7 @@ async fn run_saturated_base_pubsub(config: &BenchConfig, payload: &[u8]) -> Benc
     }
 
     println!(
-        "opened base zenoh sessions: {} publishers, {} subscribers",
+        "opened zenoh sessions: {} publishers, {} subscribers",
         publisher_sessions.len(),
         subscriber_sessions.len(),
     );
@@ -162,19 +400,24 @@ async fn run_saturated_base_pubsub(config: &BenchConfig, payload: &[u8]) -> Benc
         offered_bytes += encoded.len() as u64;
         publishers[publisher_idx].put(encoded).await.unwrap();
     }
-    let elapsed = started.elapsed();
+    let send_elapsed = started.elapsed();
 
-    collect_results(
-        subscriber_tasks,
-        config.messages as u64,
+    let aggregate = collect_results(subscriber_tasks).await;
+    let completion_elapsed = started.elapsed();
+
+    BenchResult {
+        offered_messages: config.messages as u64,
         offered_bytes,
-        elapsed,
-    )
-    .await
+        delivered_messages: aggregate.delivered_messages,
+        delivered_bytes: aggregate.delivered_bytes,
+        send_elapsed,
+        completion_elapsed,
+        latencies_ns: aggregate.latencies_ns,
+    }
 }
 
-async fn run_saturated_mls_pubsub(config: &BenchConfig, payload: &[u8]) -> BenchResult {
-    let key_expr: OwnedKeyExpr = "bench/pubsub".parse().unwrap();
+async fn run_saturated_zenoh_mls_pubsub(config: &BenchConfig, payload: &[u8]) -> BenchResult {
+    let key_expr = benchmark_key_expr(config);
     let publisher_ids = node_ids("publisher", config.topology.publishers);
     let subscriber_ids = node_ids("subscriber", config.topology.subscribers);
 
@@ -205,10 +448,10 @@ async fn run_saturated_mls_pubsub(config: &BenchConfig, payload: &[u8]) -> Bench
         .await
         .unwrap();
 
-    tokio::time::sleep(Duration::from_millis(5)).await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
 
     let mut publishers = Vec::new();
-    for (session, id) in publisher_sessions.iter().zip(publisher_ids.iter()) {
+    for (session, id) in publisher_sessions.iter().zip(&publisher_ids) {
         let publisher = session
             .declare_publisher(&key_expr, id.as_bytes().to_vec())
             .await
@@ -217,7 +460,7 @@ async fn run_saturated_mls_pubsub(config: &BenchConfig, payload: &[u8]) -> Bench
     }
 
     let mut subscribers = Vec::new();
-    for (session, id) in subscriber_sessions.iter().zip(subscriber_ids.iter()) {
+    for (session, id) in subscriber_sessions.iter().zip(&subscriber_ids) {
         let subscriber = session
             .declare_subscriber(&key_expr, id.as_bytes().to_vec())
             .await
@@ -265,23 +508,191 @@ async fn run_saturated_mls_pubsub(config: &BenchConfig, payload: &[u8]) -> Bench
         offered_bytes += encoded.len() as u64;
         publishers[publisher_idx].put(encoded).await.unwrap();
     }
-    let elapsed = started.elapsed();
+    let send_elapsed = started.elapsed();
 
-    collect_results(
-        subscriber_tasks,
-        config.messages as u64,
+    let aggregate = collect_results(subscriber_tasks).await;
+    let completion_elapsed = started.elapsed();
+
+    BenchResult {
+        offered_messages: config.messages as u64,
         offered_bytes,
-        elapsed,
-    )
-    .await
+        delivered_messages: aggregate.delivered_messages,
+        delivered_bytes: aggregate.delivered_bytes,
+        send_elapsed,
+        completion_elapsed,
+        latencies_ns: aggregate.latencies_ns,
+    }
 }
 
-async fn collect_results(
-    mut subscriber_tasks: JoinSet<SubscriberMetrics>,
-    offered_messages: u64,
-    offered_bytes: u64,
-    elapsed: Duration,
-) -> BenchResult {
+async fn run_sequential_zenoh_pubsub(config: &BenchConfig, payload: &[u8]) -> BenchResult {
+    let key_expr = benchmark_key_expr(config);
+
+    let mut publisher_sessions = Vec::new();
+    let mut publishers = Vec::new();
+    for _ in 0..config.topology.publishers {
+        let session = zenoh::open(Config::default()).await.unwrap();
+        let publisher = session.declare_publisher(key_expr.clone()).await.unwrap();
+        publisher_sessions.push(session);
+        publishers.push(publisher);
+    }
+
+    let mut subscriber_sessions = Vec::new();
+    let mut subscribers = Vec::new();
+    for _ in 0..config.topology.subscribers {
+        let session = zenoh::open(Config::default()).await.unwrap();
+        let subscriber = session.declare_subscriber(key_expr.clone()).await.unwrap();
+        subscriber_sessions.push(session);
+        subscribers.push(subscriber);
+    }
+
+    println!(
+        "opened zenoh sessions: {} publishers, {} subscribers",
+        publisher_sessions.len(),
+        subscriber_sessions.len(),
+    );
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let started = Instant::now();
+    let mut offered_bytes = 0u64;
+    let mut delivered_messages = 0u64;
+    let mut delivered_bytes = 0u64;
+    let mut latencies_ns = Vec::new();
+
+    for sequence in 0..config.messages as u64 {
+        let publisher_idx = (sequence as usize) % publishers.len();
+        let encoded = encode_message(publisher_idx as u32, sequence, now_nanos(), payload);
+        offered_bytes += encoded.len() as u64;
+        publishers[publisher_idx].put(encoded).await.unwrap();
+
+        let samples = join_all(subscribers.iter().map(|subscriber| subscriber.recv_async())).await;
+        for sample in samples {
+            let sample = sample.unwrap();
+            let bytes = sample.payload().to_bytes();
+            let (_, _, sent_at_ns, received_payload) = decode_message(bytes.as_ref());
+            let latency_ns = now_nanos().saturating_sub(sent_at_ns);
+
+            assert_eq!(received_payload.len(), payload.len());
+            delivered_messages += 1;
+            delivered_bytes += bytes.len() as u64;
+            latencies_ns.push(latency_ns);
+        }
+    }
+
+    let elapsed = started.elapsed();
+    BenchResult {
+        offered_messages: config.messages as u64,
+        offered_bytes,
+        delivered_messages,
+        delivered_bytes,
+        send_elapsed: elapsed,
+        completion_elapsed: elapsed,
+        latencies_ns,
+    }
+}
+
+async fn run_sequential_zenoh_mls_pubsub(config: &BenchConfig, payload: &[u8]) -> BenchResult {
+    let key_expr = benchmark_key_expr(config);
+    let publisher_ids = node_ids("publisher", config.topology.publishers);
+    let subscriber_ids = node_ids("subscriber", config.topology.subscribers);
+
+    let mut publisher_sessions = Vec::new();
+    for id in &publisher_ids {
+        let session = MlsSession::open(ZenohMlsConfig {
+            mls_identity: id.clone().into_bytes(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        publisher_sessions.push(session);
+    }
+
+    let mut subscriber_sessions = Vec::new();
+    for id in &subscriber_ids {
+        let session = MlsSession::open(ZenohMlsConfig {
+            mls_identity: id.clone().into_bytes(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        subscriber_sessions.push(session);
+    }
+
+    publisher_sessions[0]
+        .enable_mls(&key_expr, Arc::new(AllowAllAuthService))
+        .await
+        .unwrap();
+
+    tokio::time::sleep(Duration::from_millis(250)).await;
+
+    let mut publishers = Vec::new();
+    for (session, id) in publisher_sessions.iter().zip(&publisher_ids) {
+        let publisher = session
+            .declare_publisher(&key_expr, id.as_bytes().to_vec())
+            .await
+            .unwrap();
+        publishers.push(publisher);
+    }
+
+    let mut subscribers = Vec::new();
+    for (session, id) in subscriber_sessions.iter().zip(&subscriber_ids) {
+        let subscriber = session
+            .declare_subscriber(&key_expr, id.as_bytes().to_vec())
+            .await
+            .unwrap();
+        subscribers.push(subscriber);
+    }
+
+    println!(
+        "opened zenoh-mls sessions: {} publishers, {} subscribers; membership service on publisher-0",
+        publishers.len(),
+        subscribers.len(),
+    );
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let started = Instant::now();
+    let mut offered_bytes = 0u64;
+    let mut delivered_messages = 0u64;
+    let mut delivered_bytes = 0u64;
+    let mut latencies_ns = Vec::new();
+
+    for sequence in 0..config.messages as u64 {
+        let publisher_idx = (sequence as usize) % publishers.len();
+        let encoded = encode_message(publisher_idx as u32, sequence, now_nanos(), payload);
+        offered_bytes += encoded.len() as u64;
+        publishers[publisher_idx].put(encoded).await.unwrap();
+
+        let contents = join_all(subscribers.iter().map(|subscriber| subscriber.recv_async())).await;
+        for content in contents {
+            let content = content.unwrap();
+            let bytes = match content {
+                ProcessedMessageContent::ApplicationMessage(app_msg) => app_msg.into_bytes(),
+                other => panic!("expected application message, got {other:?}"),
+            };
+            let (_, _, sent_at_ns, received_payload) = decode_message(bytes.as_slice());
+            let latency_ns = now_nanos().saturating_sub(sent_at_ns);
+
+            assert_eq!(received_payload.len(), payload.len());
+            delivered_messages += 1;
+            delivered_bytes += bytes.len() as u64;
+            latencies_ns.push(latency_ns);
+        }
+    }
+
+    let elapsed = started.elapsed();
+    BenchResult {
+        offered_messages: config.messages as u64,
+        offered_bytes,
+        delivered_messages,
+        delivered_bytes,
+        send_elapsed: elapsed,
+        completion_elapsed: elapsed,
+        latencies_ns,
+    }
+}
+
+async fn collect_results(mut subscriber_tasks: JoinSet<SubscriberMetrics>) -> AggregateMetrics {
     let mut delivered_messages = 0u64;
     let mut delivered_bytes = 0u64;
     let mut latencies_ns = Vec::new();
@@ -293,12 +704,9 @@ async fn collect_results(
         latencies_ns.extend(metrics.latencies_ns);
     }
 
-    BenchResult {
-        offered_messages,
-        offered_bytes,
+    AggregateMetrics {
         delivered_messages,
         delivered_bytes,
-        elapsed,
         latencies_ns,
     }
 }
@@ -311,49 +719,169 @@ struct SubscriberMetrics {
 }
 
 #[derive(Debug)]
+struct AggregateMetrics {
+    delivered_messages: u64,
+    delivered_bytes: u64,
+    latencies_ns: Vec<u128>,
+}
+
+#[derive(Debug)]
 struct BenchResult {
     offered_messages: u64,
     offered_bytes: u64,
     delivered_messages: u64,
     delivered_bytes: u64,
-    elapsed: Duration,
+    send_elapsed: Duration,
+    completion_elapsed: Duration,
     latencies_ns: Vec<u128>,
 }
 
-fn print_result(config: &BenchConfig, result: &BenchResult) {
-    let mut latencies_ns = result.latencies_ns.clone();
-    latencies_ns.sort_unstable();
+#[derive(Debug, Serialize, Deserialize)]
+struct LatencyStats {
+    p50_ms: f64,
+    p95_ms: f64,
+    p99_ms: f64,
+    max_ms: f64,
+}
 
+#[derive(Debug, Serialize, Deserialize)]
+struct MatrixRow {
+    scenario: Scenario,
+    transport: Transport,
+    publishers: usize,
+    subscribers: usize,
+    payload_bytes: usize,
+    send_elapsed_s: f64,
+    completion_elapsed_s: f64,
+    offered_msg_s: f64,
+    delivered_msg_s: f64,
+    offered_bytes_s: f64,
+    delivered_bytes_s: f64,
+    latency: LatencyStats,
+}
+
+impl MatrixRow {
+    fn from_result(config: &BenchConfig, result: &BenchResult) -> Self {
+        let latency = latency_stats(&result.latencies_ns);
+        Self {
+            scenario: config.scenario,
+            transport: config.transport,
+            publishers: config.topology.publishers,
+            subscribers: config.topology.subscribers,
+            payload_bytes: config.payload_bytes,
+            send_elapsed_s: result.send_elapsed.as_secs_f64(),
+            completion_elapsed_s: result.completion_elapsed.as_secs_f64(),
+            offered_msg_s: result.offered_messages as f64 / result.send_elapsed.as_secs_f64(),
+            delivered_msg_s: result.delivered_messages as f64
+                / result.completion_elapsed.as_secs_f64(),
+            offered_bytes_s: result.offered_bytes as f64 / result.send_elapsed.as_secs_f64(),
+            delivered_bytes_s: result.delivered_bytes as f64
+                / result.completion_elapsed.as_secs_f64(),
+            latency,
+        }
+    }
+}
+
+fn print_result(config: &BenchConfig, result: &BenchResult) {
+    let latency = latency_stats(&result.latencies_ns);
+
+    println!();
+    println!("=== Benchmark Result ===");
+    println!("scenario          : {}", config.scenario.as_str());
+    println!("transport         : {}", config.transport.as_str());
+    println!("publishers        : {}", config.topology.publishers);
+    println!("subscribers       : {}", config.topology.subscribers);
+    println!("payload           : {} B", config.payload_bytes);
+    println!("messages          : {}", config.messages);
     println!(
-        "transport={:?} pubs={} subs={} payload={}B messages={} elapsed={:.3}s",
-        config.transport,
-        config.topology.publishers,
-        config.topology.subscribers,
-        config.payload_bytes,
-        config.messages,
-        result.elapsed.as_secs_f64(),
+        "send elapsed      : {:.3} s",
+        result.send_elapsed.as_secs_f64()
     );
     println!(
-        "offered: msgs={} msg/s={:.2} bytes={} bytes/s={:.2}",
+        "completion elapsed: {:.3} s",
+        result.completion_elapsed.as_secs_f64(),
+    );
+    println!();
+    println!("throughput");
+    println!(
+        "  offered   {:>12} msgs  {:>12.2} msg/s  {:>12} B  {:>12.2} B/s",
         result.offered_messages,
-        result.offered_messages as f64 / result.elapsed.as_secs_f64(),
+        result.offered_messages as f64 / result.send_elapsed.as_secs_f64(),
         result.offered_bytes,
-        result.offered_bytes as f64 / result.elapsed.as_secs_f64(),
+        result.offered_bytes as f64 / result.send_elapsed.as_secs_f64(),
     );
     println!(
-        "delivered: msgs={} msg/s={:.2} bytes={} bytes/s={:.2}",
+        "  delivered {:>12} msgs  {:>12.2} msg/s  {:>12} B  {:>12.2} B/s",
         result.delivered_messages,
-        result.delivered_messages as f64 / result.elapsed.as_secs_f64(),
+        result.delivered_messages as f64 / result.completion_elapsed.as_secs_f64(),
         result.delivered_bytes,
-        result.delivered_bytes as f64 / result.elapsed.as_secs_f64(),
+        result.delivered_bytes as f64 / result.completion_elapsed.as_secs_f64(),
     );
+    println!();
+    println!("latency");
     println!(
-        "latency: p50={:.3}ms p95={:.3}ms p99={:.3}ms max={:.3}ms",
-        percentile_ms(&latencies_ns, 0.50),
-        percentile_ms(&latencies_ns, 0.95),
-        percentile_ms(&latencies_ns, 0.99),
-        latencies_ns.last().copied().unwrap_or_default() as f64 / 1_000_000.0,
+        "  p50 {:>10.3} ms    p95 {:>10.3} ms    p99 {:>10.3} ms    max {:>10.3} ms",
+        latency.p50_ms, latency.p95_ms, latency.p99_ms, latency.max_ms,
     );
+}
+
+fn print_matrix_report(rows: &[MatrixRow]) {
+    let mut table = Table::new();
+    table.load_preset(UTF8_FULL);
+    table.set_content_arrangement(ContentArrangement::Dynamic);
+    table.set_header(vec![
+        "scenario",
+        "transport",
+        "payload",
+        "pubs",
+        "subs",
+        "send s",
+        "complete s",
+        "offered msg/s",
+        "delivered msg/s",
+        "offered B/s",
+        "delivered B/s",
+        "p50 ms",
+        "p95 ms",
+        "p99 ms",
+        "max ms",
+    ]);
+
+    for row in rows {
+        table.add_row(vec![
+            row.scenario.as_str().into(),
+            row.transport.as_str().into(),
+            row.payload_bytes.to_string(),
+            row.publishers.to_string(),
+            row.subscribers.to_string(),
+            format!("{:.3}", row.send_elapsed_s),
+            format!("{:.3}", row.completion_elapsed_s),
+            format!("{:.2}", row.offered_msg_s),
+            format!("{:.2}", row.delivered_msg_s),
+            format!("{:.2}", row.offered_bytes_s),
+            format!("{:.2}", row.delivered_bytes_s),
+            format!("{:.3}", row.latency.p50_ms),
+            format!("{:.3}", row.latency.p95_ms),
+            format!("{:.3}", row.latency.p99_ms),
+            format!("{:.3}", row.latency.max_ms),
+        ]);
+    }
+
+    println!();
+    println!("=== Benchmark Matrix Report ===");
+    println!("{table}");
+}
+
+fn latency_stats(latencies_ns: &[u128]) -> LatencyStats {
+    let mut sorted = latencies_ns.to_vec();
+    sorted.sort_unstable();
+
+    LatencyStats {
+        p50_ms: percentile_ms(&sorted, 0.50),
+        p95_ms: percentile_ms(&sorted, 0.95),
+        p99_ms: percentile_ms(&sorted, 0.99),
+        max_ms: sorted.last().copied().unwrap_or_default() as f64 / 1_000_000.0,
+    }
 }
 
 fn percentile_ms(sorted_latencies_ns: &[u128], percentile: f64) -> f64 {
@@ -363,6 +891,20 @@ fn percentile_ms(sorted_latencies_ns: &[u128], percentile: f64) -> f64 {
 
     let idx = ((sorted_latencies_ns.len() - 1) as f64 * percentile).round() as usize;
     sorted_latencies_ns[idx] as f64 / 1_000_000.0
+}
+
+fn benchmark_key_expr(config: &BenchConfig) -> OwnedKeyExpr {
+    format!(
+        "bench/{}/{}/p{}/s{}/b{}/m{}",
+        config.scenario.as_str(),
+        config.transport.as_str(),
+        config.topology.publishers,
+        config.topology.subscribers,
+        config.payload_bytes,
+        config.messages,
+    )
+    .parse()
+    .unwrap()
 }
 
 fn now_nanos() -> u128 {
@@ -387,217 +929,6 @@ fn decode_message(bytes: &[u8]) -> (u32, u64, u128, &[u8]) {
     let send_time_ns = u128::from_le_bytes(bytes[12..28].try_into().unwrap());
     let payload = &bytes[28..];
     (publisher_id, sequence, send_time_ns, payload)
-}
-
-async fn run_sequential_pubsub_messaging_benchmark(config: &BenchConfig) {
-    let payload = vec![0u8; config.payload_bytes];
-    let result = match config.transport {
-        Transport::BaseZenoh => run_sequential_base_pubsub(config, &payload).await,
-        Transport::ZenohMls => run_sequential_mls_pubsub(config, &payload).await,
-    };
-
-    print_result(config, &result);
-}
-
-async fn run_sequential_base_pubsub(config: &BenchConfig, payload: &[u8]) -> BenchResult {
-    let key_expr: OwnedKeyExpr = "bench/pubsub".parse().unwrap();
-
-    let mut publisher_sessions = Vec::new();
-    let mut publishers = Vec::new();
-    for _ in 0..config.topology.publishers {
-        let session = zenoh::open(Config::default()).await.unwrap();
-        let publisher = session.declare_publisher(key_expr.clone()).await.unwrap();
-        publisher_sessions.push(session);
-        publishers.push(publisher);
-    }
-
-    let mut subscriber_sessions = Vec::new();
-    let mut subscribers = Vec::new();
-    for _ in 0..config.topology.subscribers {
-        let session = zenoh::open(Config::default()).await.unwrap();
-        let subscriber = session.declare_subscriber(key_expr.clone()).await.unwrap();
-        subscriber_sessions.push(session);
-        subscribers.push(subscriber);
-    }
-
-    println!(
-        "opened base zenoh sessions: {} publishers, {} subscribers",
-        publisher_sessions.len(),
-        subscriber_sessions.len(),
-    );
-
-    tokio::time::sleep(Duration::from_millis(50)).await;
-
-    let started = Instant::now();
-    let mut offered_bytes = 0u64;
-    let mut delivered_messages = 0u64;
-    let mut delivered_bytes = 0u64;
-    let mut latencies_ns = Vec::new();
-
-    for sequence in 0..config.messages as u64 {
-        let publisher_idx = (sequence as usize) % publishers.len();
-        let encoded = encode_message(publisher_idx as u32, sequence, now_nanos(), payload);
-        offered_bytes += encoded.len() as u64;
-        publishers[publisher_idx].put(encoded).await.unwrap();
-
-        match subscribers.as_slice() {
-            [subscriber] => {
-                let sample = subscriber.recv_async().await.unwrap();
-                let bytes = sample.payload().to_bytes();
-                let (_, _, sent_at_ns, received_payload) = decode_message(bytes.as_ref());
-                let latency_ns = now_nanos().saturating_sub(sent_at_ns);
-
-                assert_eq!(received_payload.len(), payload.len());
-                delivered_messages += 1;
-                delivered_bytes += bytes.len() as u64;
-                latencies_ns.push(latency_ns);
-            }
-            [subscriber_a, subscriber_b] => {
-                let (sample_a, sample_b) =
-                    join!(subscriber_a.recv_async(), subscriber_b.recv_async());
-                for sample in [sample_a.unwrap(), sample_b.unwrap()] {
-                    let bytes = sample.payload().to_bytes();
-                    let (_, _, sent_at_ns, received_payload) = decode_message(bytes.as_ref());
-                    let latency_ns = now_nanos().saturating_sub(sent_at_ns);
-
-                    assert_eq!(received_payload.len(), payload.len());
-                    delivered_messages += 1;
-                    delivered_bytes += bytes.len() as u64;
-                    latencies_ns.push(latency_ns);
-                }
-            }
-            _ => unimplemented!("sequential mode currently supports 1 or 2 subscribers"),
-        }
-    }
-
-    BenchResult {
-        offered_messages: config.messages as u64,
-        offered_bytes,
-        delivered_messages,
-        delivered_bytes,
-        elapsed: started.elapsed(),
-        latencies_ns,
-    }
-}
-
-async fn run_sequential_mls_pubsub(config: &BenchConfig, payload: &[u8]) -> BenchResult {
-    let key_expr: OwnedKeyExpr = "bench/pubsub".parse().unwrap();
-    let publisher_ids = node_ids("publisher", config.topology.publishers);
-    let subscriber_ids = node_ids("subscriber", config.topology.subscribers);
-
-    let mut publisher_sessions = Vec::new();
-    for id in &publisher_ids {
-        let session = MlsSession::open(ZenohMlsConfig {
-            mls_identity: id.clone().into_bytes(),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-        publisher_sessions.push(session);
-    }
-
-    let mut subscriber_sessions = Vec::new();
-    for id in &subscriber_ids {
-        let session = MlsSession::open(ZenohMlsConfig {
-            mls_identity: id.clone().into_bytes(),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-        subscriber_sessions.push(session);
-    }
-
-    publisher_sessions[0]
-        .enable_mls(&key_expr, Arc::new(AllowAllAuthService))
-        .await
-        .unwrap();
-
-    tokio::time::sleep(Duration::from_millis(5)).await;
-
-    let mut publishers = Vec::new();
-    for (session, id) in publisher_sessions.iter().zip(publisher_ids.iter()) {
-        let publisher = session
-            .declare_publisher(&key_expr, id.as_bytes().to_vec())
-            .await
-            .unwrap();
-        publishers.push(publisher);
-    }
-
-    let mut subscribers = Vec::new();
-    for (session, id) in subscriber_sessions.iter().zip(subscriber_ids.iter()) {
-        let subscriber = session
-            .declare_subscriber(&key_expr, id.as_bytes().to_vec())
-            .await
-            .unwrap();
-        subscribers.push(subscriber);
-    }
-
-    println!(
-        "opened zenoh-mls sessions: {} publishers, {} subscribers; membership service on publisher-0",
-        publishers.len(),
-        subscribers.len(),
-    );
-
-    tokio::time::sleep(Duration::from_millis(50)).await;
-
-    let started = Instant::now();
-    let mut offered_bytes = 0u64;
-    let mut delivered_messages = 0u64;
-    let mut delivered_bytes = 0u64;
-    let mut latencies_ns = Vec::new();
-
-    for sequence in 0..config.messages as u64 {
-        let publisher_idx = (sequence as usize) % publishers.len();
-        let encoded = encode_message(publisher_idx as u32, sequence, now_nanos(), payload);
-        offered_bytes += encoded.len() as u64;
-        publishers[publisher_idx].put(encoded).await.unwrap();
-
-        match subscribers.as_slice() {
-            [subscriber] => {
-                let content = subscriber.recv_async().await.unwrap();
-                let bytes = match content {
-                    ProcessedMessageContent::ApplicationMessage(app_msg) => app_msg.into_bytes(),
-                    other => panic!("expected application message, got {other:?}"),
-                };
-                let (_, _, sent_at_ns, received_payload) = decode_message(bytes.as_slice());
-                let latency_ns = now_nanos().saturating_sub(sent_at_ns);
-
-                assert_eq!(received_payload.len(), payload.len());
-                delivered_messages += 1;
-                delivered_bytes += bytes.len() as u64;
-                latencies_ns.push(latency_ns);
-            }
-            [subscriber_a, subscriber_b] => {
-                let (content_a, content_b) =
-                    join!(subscriber_a.recv_async(), subscriber_b.recv_async());
-                for content in [content_a.unwrap(), content_b.unwrap()] {
-                    let bytes = match content {
-                        ProcessedMessageContent::ApplicationMessage(app_msg) => {
-                            app_msg.into_bytes()
-                        }
-                        other => panic!("expected application message, got {other:?}"),
-                    };
-                    let (_, _, sent_at_ns, received_payload) = decode_message(bytes.as_slice());
-                    let latency_ns = now_nanos().saturating_sub(sent_at_ns);
-
-                    assert_eq!(received_payload.len(), payload.len());
-                    delivered_messages += 1;
-                    delivered_bytes += bytes.len() as u64;
-                    latencies_ns.push(latency_ns);
-                }
-            }
-            _ => unimplemented!("sequential mode currently supports 1 or 2 subscribers"),
-        }
-    }
-
-    BenchResult {
-        offered_messages: config.messages as u64,
-        offered_bytes,
-        delivered_messages,
-        delivered_bytes,
-        elapsed: started.elapsed(),
-        latencies_ns,
-    }
 }
 
 fn node_ids(prefix: &str, count: usize) -> Vec<String> {

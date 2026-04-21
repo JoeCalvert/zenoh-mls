@@ -1,4 +1,6 @@
 use std::{
+    fs,
+    path::PathBuf,
     process::Command as ProcessCommand,
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -131,6 +133,9 @@ struct MatrixArgs {
 
     #[arg(long, default_value_t = 100)]
     messages: usize,
+
+    #[arg(long, default_value = "benchmarks/benchmark-matrix.csv")]
+    csv_output: PathBuf,
 }
 
 #[derive(Debug, Clone)]
@@ -212,7 +217,9 @@ async fn run_matrix(args: MatrixArgs) {
         rows.push(run_matrix_case(config));
     }
 
+    write_matrix_csv(&args.csv_output, &rows);
     print_matrix_report(&rows);
+    println!("CSV written to {}", args.csv_output.display());
 }
 
 fn run_matrix_case(config: &BenchConfig) -> MatrixRow {
@@ -823,6 +830,50 @@ fn print_result(config: &BenchConfig, result: &BenchResult) {
         "  p50 {:>10.3} ms    p95 {:>10.3} ms    p99 {:>10.3} ms    max {:>10.3} ms",
         latency.p50_ms, latency.p95_ms, latency.p99_ms, latency.max_ms,
     );
+}
+
+fn write_matrix_csv(path: &PathBuf, rows: &[MatrixRow]) {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        fs::create_dir_all(parent).expect("failed to create benchmark CSV output directory");
+    }
+
+    let mut csv = String::from(
+        "scenario,transport,payload,pubs,subs,send_s,complete_s,offered_msg_s,delivered_msg_s,offered_B_s,delivered_B_s,p50_ms,p95_ms,p99_ms,max_ms\n",
+    );
+
+    for row in rows {
+        csv.push_str(&format!(
+            "{},{},{},{},{},{:.3},{:.3},{:.2},{:.2},{:.2},{:.2},{:.3},{:.3},{:.3},{:.3}\n",
+            csv_escape(row.scenario.as_str()),
+            csv_escape(row.transport.as_str()),
+            row.payload_bytes,
+            row.publishers,
+            row.subscribers,
+            row.send_elapsed_s,
+            row.completion_elapsed_s,
+            row.offered_msg_s,
+            row.delivered_msg_s,
+            row.offered_bytes_s,
+            row.delivered_bytes_s,
+            row.latency.p50_ms,
+            row.latency.p95_ms,
+            row.latency.p99_ms,
+            row.latency.max_ms,
+        ));
+    }
+
+    fs::write(path, csv).expect("failed to write benchmark CSV output");
+}
+
+fn csv_escape(value: &str) -> String {
+    if value.chars().any(|ch| matches!(ch, ',' | '"' | '\n')) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_owned()
+    }
 }
 
 fn print_matrix_report(rows: &[MatrixRow]) {

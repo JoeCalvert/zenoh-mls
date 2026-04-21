@@ -28,3 +28,4 @@ target
 .dev
 .zed
 .codex
+benchmarks/benchmark-matrix.csv

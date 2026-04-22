@@ -18,13 +18,13 @@ use std::sync::Arc;
 /// `MlsPublisher` wraps a Zenoh publisher and automatically encrypts all
 /// messages using MLS before transmission. The encryption uses the group's
 /// current state and the publisher's identity.
-pub struct MlsPublisher<'a> {
-    inner: Publisher<'a>,
+pub struct MlsPublisher {
+    inner: Publisher<'static>,
     session: MlsSession,
     runtime: Arc<GroupRuntime>,
 }
 
-impl<'a> MlsPublisher<'a> {
+impl MlsPublisher {
     /// Creates a new MLS publisher.
     ///
     /// # Arguments
@@ -34,7 +34,7 @@ impl<'a> MlsPublisher<'a> {
     /// * `provider` - The cryptographic backend
     /// * `identity` - The identity for signing messages
     pub(crate) fn new(
-        inner: Publisher<'a>,
+        inner: Publisher<'static>,
         session: MlsSession,
         runtime: Arc<GroupRuntime>,
     ) -> Self {

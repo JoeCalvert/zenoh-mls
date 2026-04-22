@@ -38,8 +38,8 @@ struct Example {
     sub1: &'static Node,
     sub2: &'static Node,
     sub3: &'static Node,
-    pub1_publisher: MlsPublisher<'static>,
-    pub2_publisher: MlsPublisher<'static>,
+    pub1_publisher: MlsPublisher,
+    pub2_publisher: MlsPublisher,
     sub1_subscriber: Option<MlsSubscriber>,
     sub2_subscriber: Option<MlsSubscriber>,
     removed_sub1_subscriber: Option<MlsSubscriber>,
@@ -118,7 +118,7 @@ async fn join_subscriber(node: &Node, key_expr: &zenoh::key_expr::OwnedKeyExpr) 
 async fn join_publisher(
     node: &'static Node,
     key_expr: &'static zenoh::key_expr::OwnedKeyExpr,
-) -> MlsPublisher<'static> {
+) -> MlsPublisher {
     loop {
         match node
             .session

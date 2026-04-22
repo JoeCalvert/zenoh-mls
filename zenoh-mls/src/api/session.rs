@@ -152,11 +152,11 @@ impl MlsSession {
     /// - Commit synchronizer spawning fails
     /// - Zenoh publisher declaration fails
     #[tracing::instrument(skip(self))]
-    pub async fn declare_publisher<'a>(
-        &'a self,
-        key_expr: &'a OwnedKeyExpr,
+    pub async fn declare_publisher(
+        &self,
+        key_expr: &OwnedKeyExpr,
         auth_data: Vec<u8>,
-    ) -> Result<MlsPublisher<'a>> {
+    ) -> Result<MlsPublisher> {
         let mls_keyexpr = MlsKeyExpr::new(key_expr);
         let commit_subscriber = self
             .inner
@@ -170,7 +170,7 @@ impl MlsSession {
         runtime.spawn_commit_sync(self, commit_subscriber).await?;
 
         tracing::debug!(key_expression=%key_expr, "declaring publisher");
-        let publisher = self.inner.declare_publisher(key_expr).await?;
+        let publisher = self.inner.declare_publisher(key_expr.clone()).await?;
         runtime.retain_local();
         Ok(MlsPublisher::new(publisher, self.clone(), runtime))
     }

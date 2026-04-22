@@ -1,8 +1,12 @@
 use std::{
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     process::Command as ProcessCommand,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -10,16 +14,25 @@ use comfy_table::{ContentArrangement, Table, presets::UTF8_FULL};
 use futures::future::join_all;
 use openmls::prelude::ProcessedMessageContent;
 use serde::{Deserialize, Serialize};
-use tokio::task::JoinSet;
+use tokio::{
+    sync::{Mutex, mpsc},
+    task::{JoinHandle, JoinSet},
+};
 use zenoh::{Config, key_expr::OwnedKeyExpr};
-use zenoh_mls::{AllowAllAuthService, MlsSession, ZenohMlsConfig};
+use zenoh_mls::{AllowAllAuthService, MlsSession, MlsSubscriber, ZenohMlsConfig};
 
-const SCENARIOS: &[Scenario] = &[Scenario::Saturated, Scenario::Sequential];
+const STEADY_SCENARIOS: &[Scenario] = &[Scenario::Saturated, Scenario::Sequential];
 const TRANSPORTS: &[Transport] = &[Transport::Zenoh, Transport::ZenohMls];
 const PAYLOAD_BYTES: &[usize] = &[32, 256, 1024];
 const PUBLISHERS: &[usize] = &[1, 2, 4, 8];
 const SUBSCRIBERS: &[usize] = &[1, 2, 4, 8];
+const CHURN_PUBLISHERS: &[usize] = &[1, 2];
+const CHURN_SUBSCRIBERS: &[usize] = &[2, 4, 8];
 const MESSAGES: usize = 100;
+const CHURN_TRAFFIC_INTERVAL: Duration = Duration::from_millis(10);
+const CHURN_OP_TIMEOUT: Duration = Duration::from_secs(15);
+const CHURN_CONVERGENCE_TIMEOUT: Duration = Duration::from_secs(15);
+const CHURN_SETTLE: Duration = Duration::from_millis(250);
 const CSV_OUTPUT_DIR: &str = "benchmarks";
 const CASE_ENV: &str = "ZENOH_MLS_BENCH_CASE";
 const JSON_PREFIX: &str = "__BENCH_JSON__=";
@@ -29,6 +42,7 @@ const JSON_PREFIX: &str = "__BENCH_JSON__=";
 enum Scenario {
     Saturated,
     Sequential,
+    Churn,
 }
 
 impl Scenario {
@@ -36,6 +50,7 @@ impl Scenario {
         match self {
             Self::Saturated => "saturated",
             Self::Sequential => "sequential",
+            Self::Churn => "churn",
         }
     }
 }
@@ -80,6 +95,7 @@ struct BenchResult {
     send_elapsed: Duration,
     completion_elapsed: Duration,
     latencies_ns: Vec<u128>,
+    churn: Option<ChurnStats>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -104,11 +120,22 @@ struct MatrixRow {
     offered_bytes_s: f64,
     delivered_bytes_s: f64,
     latency: LatencyStats,
+    churn_successes: u64,
+    churn_failures: u64,
+    churn_timeouts: u64,
+    churn_completion_p50_ms: f64,
+    churn_completion_p95_ms: f64,
+    churn_recovery_p50_ms: f64,
+    churn_recovery_p95_ms: f64,
 }
 
 impl MatrixRow {
     fn from_result(config: &BenchConfig, result: &BenchResult) -> Self {
         let latency = latency_stats(&result.latencies_ns);
+        let churn = result.churn.as_ref();
+        let completion_stats = churn.map(|stats| latency_stats(&stats.completion_latencies_ns));
+        let recovery_stats = churn.map(|stats| latency_stats(&stats.recovery_latencies_ns));
+
         Self {
             scenario: config.scenario,
             transport: config.transport,
@@ -117,13 +144,18 @@ impl MatrixRow {
             payload_bytes: config.payload_bytes,
             send_elapsed_s: result.send_elapsed.as_secs_f64(),
             completion_elapsed_s: result.completion_elapsed.as_secs_f64(),
-            offered_msg_s: result.offered_messages as f64 / result.send_elapsed.as_secs_f64(),
-            delivered_msg_s: result.delivered_messages as f64
-                / result.completion_elapsed.as_secs_f64(),
-            offered_bytes_s: result.offered_bytes as f64 / result.send_elapsed.as_secs_f64(),
-            delivered_bytes_s: result.delivered_bytes as f64
-                / result.completion_elapsed.as_secs_f64(),
+            offered_msg_s: rate(result.offered_messages, result.send_elapsed),
+            delivered_msg_s: rate(result.delivered_messages, result.completion_elapsed),
+            offered_bytes_s: rate(result.offered_bytes, result.send_elapsed),
+            delivered_bytes_s: rate(result.delivered_bytes, result.completion_elapsed),
             latency,
+            churn_successes: churn.map_or(0, |stats| stats.successes),
+            churn_failures: churn.map_or(0, |stats| stats.failures),
+            churn_timeouts: churn.map_or(0, |stats| stats.timeouts),
+            churn_completion_p50_ms: completion_stats.as_ref().map_or(0.0, |stats| stats.p50_ms),
+            churn_completion_p95_ms: completion_stats.as_ref().map_or(0.0, |stats| stats.p95_ms),
+            churn_recovery_p50_ms: recovery_stats.as_ref().map_or(0.0, |stats| stats.p50_ms),
+            churn_recovery_p95_ms: recovery_stats.as_ref().map_or(0.0, |stats| stats.p95_ms),
         }
     }
 }
@@ -140,6 +172,33 @@ struct AggregateMetrics {
     delivered_messages: u64,
     delivered_bytes: u64,
     latencies_ns: Vec<u128>,
+}
+
+#[derive(Debug, Default)]
+struct ChurnStats {
+    successes: u64,
+    failures: u64,
+    timeouts: u64,
+    completion_latencies_ns: Vec<u128>,
+    recovery_latencies_ns: Vec<u128>,
+}
+
+#[derive(Debug, Default)]
+struct ChurnTrafficMetrics {
+    delivered_messages: u64,
+    delivered_bytes: u64,
+    latencies_ns: Vec<u128>,
+    last_sequences: HashMap<String, u64>,
+}
+
+#[derive(Debug)]
+enum SubscriberCommand {
+    Stop,
+}
+
+struct ChurnSubscriber {
+    command_tx: mpsc::UnboundedSender<SubscriberCommand>,
+    task: JoinHandle<MlsSubscriber>,
 }
 
 #[tokio::main]
@@ -191,7 +250,7 @@ async fn run_matrix() {
 
 fn build_matrix_configs() -> Vec<BenchConfig> {
     let mut configs = Vec::new();
-    for &scenario in SCENARIOS {
+    for &scenario in STEADY_SCENARIOS {
         for &transport in TRANSPORTS {
             for &payload_bytes in PAYLOAD_BYTES {
                 for &publishers in PUBLISHERS {
@@ -211,6 +270,24 @@ fn build_matrix_configs() -> Vec<BenchConfig> {
             }
         }
     }
+
+    for &payload_bytes in PAYLOAD_BYTES {
+        for &publishers in CHURN_PUBLISHERS {
+            for &subscribers in CHURN_SUBSCRIBERS {
+                configs.push(BenchConfig {
+                    scenario: Scenario::Churn,
+                    transport: Transport::ZenohMls,
+                    topology: Topology {
+                        publishers,
+                        subscribers,
+                    },
+                    payload_bytes,
+                    messages: MESSAGES,
+                });
+            }
+        }
+    }
+
     configs
 }
 
@@ -255,6 +332,10 @@ async fn run_benchmark(config: &BenchConfig) -> BenchResult {
         (Scenario::Sequential, Transport::ZenohMls) => {
             run_sequential_zenoh_mls_pubsub(config, &payload).await
         }
+        (Scenario::Churn, Transport::ZenohMls) => {
+            run_churn_zenoh_mls_pubsub(config, &payload).await
+        }
+        (Scenario::Churn, Transport::Zenoh) => panic!("churn benchmark requires zenoh-mls"),
     }
 }
 
@@ -353,6 +434,7 @@ async fn run_saturated_zenoh_pubsub(config: &BenchConfig, payload: &[u8]) -> Ben
         send_elapsed,
         completion_elapsed,
         latencies_ns: aggregate.latencies_ns,
+        churn: None,
     }
 }
 
@@ -485,6 +567,7 @@ async fn run_saturated_zenoh_mls_pubsub(config: &BenchConfig, payload: &[u8]) ->
         send_elapsed,
         completion_elapsed,
         latencies_ns: aggregate.latencies_ns,
+        churn: None,
     }
 }
 
@@ -563,6 +646,7 @@ async fn run_sequential_zenoh_pubsub(config: &BenchConfig, payload: &[u8]) -> Be
         send_elapsed: elapsed,
         completion_elapsed: elapsed,
         latencies_ns,
+        churn: None,
     }
 }
 
@@ -675,6 +759,400 @@ async fn run_sequential_zenoh_mls_pubsub(config: &BenchConfig, payload: &[u8]) -
         send_elapsed: elapsed,
         completion_elapsed: elapsed,
         latencies_ns,
+        churn: None,
+    }
+}
+
+async fn run_churn_zenoh_mls_pubsub(config: &BenchConfig, payload: &[u8]) -> BenchResult {
+    let key_expr = benchmark_key_expr(config);
+    let publisher_ids = node_ids("publisher", config.topology.publishers);
+    let subscriber_ids = node_ids("subscriber", config.topology.subscribers);
+
+    let mut publisher_sessions = Vec::new();
+    for id in &publisher_ids {
+        publisher_sessions.push(
+            MlsSession::open(ZenohMlsConfig {
+                mls_identity: id.clone().into_bytes(),
+                ..Default::default()
+            })
+            .await
+            .unwrap(),
+        );
+    }
+
+    let mut subscriber_sessions = Vec::new();
+    for id in &subscriber_ids {
+        subscriber_sessions.push(
+            MlsSession::open(ZenohMlsConfig {
+                mls_identity: id.clone().into_bytes(),
+                ..Default::default()
+            })
+            .await
+            .unwrap(),
+        );
+    }
+
+    publisher_sessions[0]
+        .enable_mls(&key_expr, Arc::new(AllowAllAuthService))
+        .await
+        .unwrap();
+    tokio::time::sleep(CHURN_SETTLE).await;
+
+    let mut publishers = Vec::new();
+    for (session, id) in publisher_sessions.iter().zip(&publisher_ids) {
+        publishers.push(
+            session
+                .declare_publisher(&key_expr, id.as_bytes().to_vec())
+                .await
+                .unwrap(),
+        );
+    }
+
+    let baseline = Instant::now();
+    let metrics = Arc::new(Mutex::new(ChurnTrafficMetrics::default()));
+    let stop = Arc::new(AtomicBool::new(false));
+    let sent_sequences = Arc::new(AtomicU64::new(0));
+
+    let mut active_subscribers = HashMap::new();
+    let mut active_expected = HashSet::new();
+    for (session, id) in subscriber_sessions.iter().zip(&subscriber_ids) {
+        let subscriber = session
+            .declare_subscriber(&key_expr, id.as_bytes().to_vec())
+            .await
+            .unwrap();
+        active_expected.insert(id.clone());
+        active_subscribers.insert(
+            id.clone(),
+            spawn_churn_subscriber(id.clone(), subscriber, baseline, metrics.clone()),
+        );
+    }
+
+    println!(
+        "opened churn benchmark: {} publishers, {} initial subscribers; membership service on publisher-0",
+        publishers.len(),
+        active_expected.len(),
+    );
+
+    tokio::time::sleep(Duration::from_millis(settle_ms(config))).await;
+
+    let payload_owned = payload.to_vec();
+    let send_started = Instant::now();
+    let sender_stop = stop.clone();
+    let sender_sequences = sent_sequences.clone();
+    let sender_task = tokio::spawn(async move {
+        let mut offered_messages = 0u64;
+        let mut offered_bytes = 0u64;
+        let mut publisher_idx = 0usize;
+
+        while !sender_stop.load(Ordering::Relaxed) {
+            let sequence = sender_sequences.fetch_add(1, Ordering::Relaxed);
+            let encoded = encode_message(
+                publisher_idx as u32,
+                sequence,
+                baseline.elapsed().as_nanos(),
+                &payload_owned,
+            );
+            offered_messages += 1;
+            offered_bytes += encoded.len() as u64;
+            let _ = publishers[publisher_idx].put(encoded).await;
+            publisher_idx = (publisher_idx + 1) % publishers.len();
+            tokio::time::sleep(CHURN_TRAFFIC_INTERVAL).await;
+        }
+
+        (offered_messages, offered_bytes)
+    });
+
+    let mut churn = ChurnStats::default();
+
+    run_churn_operation(
+        &mut churn,
+        async {
+            subscriber_sessions[0]
+                .update_own_key_package(&key_expr)
+                .await
+        },
+        &sent_sequences,
+        &metrics,
+        &active_expected,
+    )
+    .await;
+
+    let join0_id = "joiner-0".to_string();
+    if let Some(handle) = join_churn_subscriber(
+        &mut churn,
+        &key_expr,
+        &join0_id,
+        &sent_sequences,
+        &metrics,
+        &active_expected,
+        baseline,
+    )
+    .await
+    {
+        active_expected.insert(join0_id.clone());
+        active_subscribers.insert(join0_id.clone(), handle);
+    }
+
+    run_churn_operation(
+        &mut churn,
+        async {
+            publisher_sessions[0]
+                .update_own_key_package(&key_expr)
+                .await
+        },
+        &sent_sequences,
+        &metrics,
+        &active_expected,
+    )
+    .await;
+
+    if let Some(subscriber) = active_subscribers.remove(&subscriber_ids[0]) {
+        active_expected.remove(&subscriber_ids[0]);
+        run_churn_operation(
+            &mut churn,
+            async move {
+                let _ = subscriber.command_tx.send(SubscriberCommand::Stop);
+                let subscriber = subscriber.task.await.unwrap();
+                subscriber.undeclare().await
+            },
+            &sent_sequences,
+            &metrics,
+            &active_expected,
+        )
+        .await;
+    }
+
+    let join1_id = "joiner-1".to_string();
+    if let Some(handle) = join_churn_subscriber(
+        &mut churn,
+        &key_expr,
+        &join1_id,
+        &sent_sequences,
+        &metrics,
+        &active_expected,
+        baseline,
+    )
+    .await
+    {
+        active_expected.insert(join1_id.clone());
+        active_subscribers.insert(join1_id.clone(), handle);
+    }
+
+    if active_subscribers.contains_key(&join0_id) {
+        active_expected.remove(&join0_id);
+        run_churn_operation(
+            &mut churn,
+            async {
+                publisher_sessions[0]
+                    .remove_member(&key_expr, join0_id.as_bytes())
+                    .await
+            },
+            &sent_sequences,
+            &metrics,
+            &active_expected,
+        )
+        .await;
+        if let Some(handle) = active_subscribers.remove(&join0_id) {
+            let _ = handle.command_tx.send(SubscriberCommand::Stop);
+            let _ = handle.task.await;
+        }
+    }
+
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    stop.store(true, Ordering::Relaxed);
+    let (offered_messages, offered_bytes) = sender_task.await.unwrap();
+    let send_elapsed = send_started.elapsed();
+
+    for (_, subscriber) in active_subscribers {
+        let _ = subscriber.command_tx.send(SubscriberCommand::Stop);
+        let _ = subscriber.task.await;
+    }
+
+    let completion_elapsed = send_started.elapsed();
+    let metrics = Arc::try_unwrap(metrics)
+        .expect("churn metrics still shared")
+        .into_inner();
+
+    BenchResult {
+        offered_messages,
+        offered_bytes,
+        delivered_messages: metrics.delivered_messages,
+        delivered_bytes: metrics.delivered_bytes,
+        send_elapsed,
+        completion_elapsed,
+        latencies_ns: metrics.latencies_ns,
+        churn: Some(churn),
+    }
+}
+
+fn spawn_churn_subscriber(
+    identity: String,
+    subscriber: MlsSubscriber,
+    baseline: Instant,
+    metrics: Arc<Mutex<ChurnTrafficMetrics>>,
+) -> ChurnSubscriber {
+    let (command_tx, mut command_rx) = mpsc::unbounded_channel();
+    let task_identity = identity.clone();
+    let task = tokio::spawn(async move {
+        let subscriber = subscriber;
+        loop {
+            tokio::select! {
+                Some(SubscriberCommand::Stop) = command_rx.recv() => break,
+                result = subscriber.recv_async() => {
+                    match result {
+                        Ok(ProcessedMessageContent::ApplicationMessage(app_msg)) => {
+                            let bytes = app_msg.into_bytes();
+                            let (_, sequence, sent_at_ns, _) = decode_message(bytes.as_slice());
+                            let latency_ns = baseline.elapsed().as_nanos().saturating_sub(sent_at_ns);
+                            let mut guard = metrics.lock().await;
+                            guard.delivered_messages += 1;
+                            guard.delivered_bytes += bytes.len() as u64;
+                            guard.latencies_ns.push(latency_ns);
+                            guard.last_sequences.insert(task_identity.clone(), sequence);
+                        }
+                        Ok(_) => {}
+                        Err(_) => break,
+                    }
+                }
+            }
+        }
+        subscriber
+    });
+
+    ChurnSubscriber { command_tx, task }
+}
+
+async fn join_churn_subscriber(
+    churn: &mut ChurnStats,
+    key_expr: &OwnedKeyExpr,
+    identity: &str,
+    sent_sequences: &Arc<AtomicU64>,
+    metrics: &Arc<Mutex<ChurnTrafficMetrics>>,
+    active_expected: &HashSet<String>,
+    baseline: Instant,
+) -> Option<ChurnSubscriber> {
+    let op_started = Instant::now();
+    let session = match tokio::time::timeout(
+        CHURN_OP_TIMEOUT,
+        MlsSession::open(ZenohMlsConfig {
+            mls_identity: identity.as_bytes().to_vec(),
+            ..Default::default()
+        }),
+    )
+    .await
+    {
+        Ok(Ok(session)) => session,
+        Ok(Err(_)) => {
+            churn.failures += 1;
+            return None;
+        }
+        Err(_) => {
+            churn.timeouts += 1;
+            return None;
+        }
+    };
+
+    let subscriber = match tokio::time::timeout(
+        CHURN_OP_TIMEOUT,
+        session.declare_subscriber(key_expr, identity.as_bytes().to_vec()),
+    )
+    .await
+    {
+        Ok(Ok(subscriber)) => subscriber,
+        Ok(Err(_)) => {
+            churn.failures += 1;
+            return None;
+        }
+        Err(_) => {
+            churn.timeouts += 1;
+            return None;
+        }
+    };
+
+    let completion_ns = op_started.elapsed().as_nanos();
+    churn.completion_latencies_ns.push(completion_ns);
+
+    let handle =
+        spawn_churn_subscriber(identity.to_string(), subscriber, baseline, metrics.clone());
+
+    let mut expected = active_expected.clone();
+    expected.insert(identity.to_string());
+    if let Some(recovery_ns) = wait_for_convergence(sent_sequences, metrics, &expected).await {
+        churn.successes += 1;
+        churn
+            .recovery_latencies_ns
+            .push(completion_ns_plus(completion_ns, recovery_ns));
+    } else {
+        churn.timeouts += 1;
+    }
+
+    Some(handle)
+}
+
+async fn run_churn_operation<F, E>(
+    churn: &mut ChurnStats,
+    operation: F,
+    sent_sequences: &Arc<AtomicU64>,
+    metrics: &Arc<Mutex<ChurnTrafficMetrics>>,
+    active_expected: &HashSet<String>,
+) where
+    F: std::future::Future<Output = Result<(), E>>,
+{
+    let op_started = Instant::now();
+    let result = tokio::time::timeout(CHURN_OP_TIMEOUT, operation).await;
+    let completion_ns = op_started.elapsed().as_nanos();
+
+    match result {
+        Ok(Ok(())) => {
+            churn.completion_latencies_ns.push(completion_ns);
+            if let Some(recovery_ns) =
+                wait_for_convergence(sent_sequences, metrics, active_expected).await
+            {
+                churn.successes += 1;
+                churn
+                    .recovery_latencies_ns
+                    .push(completion_ns_plus(completion_ns, recovery_ns));
+            } else {
+                churn.timeouts += 1;
+            }
+        }
+        Ok(Err(_)) => churn.failures += 1,
+        Err(_) => churn.timeouts += 1,
+    }
+}
+
+async fn wait_for_convergence(
+    sent_sequences: &Arc<AtomicU64>,
+    metrics: &Arc<Mutex<ChurnTrafficMetrics>>,
+    active_expected: &HashSet<String>,
+) -> Option<u128> {
+    if active_expected.is_empty() {
+        return Some(0);
+    }
+
+    let wait_started = Instant::now();
+    let target_sequence = sent_sequences.load(Ordering::Relaxed).saturating_add(1);
+    let deadline = Instant::now() + CHURN_CONVERGENCE_TIMEOUT;
+
+    loop {
+        {
+            let guard = metrics.lock().await;
+            if active_expected.iter().all(|identity| {
+                guard
+                    .last_sequences
+                    .get(identity)
+                    .copied()
+                    .is_some_and(|sequence| sequence >= target_sequence)
+            }) {
+                return Some(wait_started.elapsed().as_nanos());
+            }
+        }
+
+        if Instant::now() >= deadline {
+            return None;
+        }
+
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
 
@@ -717,6 +1195,13 @@ fn print_matrix_report(rows: &[MatrixRow]) {
         "p95 ms",
         "p99 ms",
         "max ms",
+        "churn ok",
+        "churn fail",
+        "churn to",
+        "op p50 ms",
+        "op p95 ms",
+        "rec p50 ms",
+        "rec p95 ms",
     ]);
 
     for row in rows {
@@ -736,6 +1221,13 @@ fn print_matrix_report(rows: &[MatrixRow]) {
             format!("{:.3}", row.latency.p95_ms),
             format!("{:.3}", row.latency.p99_ms),
             format!("{:.3}", row.latency.max_ms),
+            row.churn_successes.to_string(),
+            row.churn_failures.to_string(),
+            row.churn_timeouts.to_string(),
+            format!("{:.3}", row.churn_completion_p50_ms),
+            format!("{:.3}", row.churn_completion_p95_ms),
+            format!("{:.3}", row.churn_recovery_p50_ms),
+            format!("{:.3}", row.churn_recovery_p95_ms),
         ]);
     }
 
@@ -753,12 +1245,12 @@ fn write_matrix_csv(path: &Path, rows: &[MatrixRow]) {
     }
 
     let mut csv = String::from(
-        "scenario,transport,payload,pubs,subs,send_s,complete_s,offered_msg_s,delivered_msg_s,offered_B_s,delivered_B_s,p50_ms,p95_ms,p99_ms,max_ms\n",
+        "scenario,transport,payload,pubs,subs,send_s,complete_s,offered_msg_s,delivered_msg_s,offered_B_s,delivered_B_s,p50_ms,p95_ms,p99_ms,max_ms,churn_successes,churn_failures,churn_timeouts,churn_completion_p50_ms,churn_completion_p95_ms,churn_recovery_p50_ms,churn_recovery_p95_ms\n",
     );
 
     for row in rows {
         csv.push_str(&format!(
-            "{},{},{},{},{},{:.6},{:.6},{:.2},{:.2},{:.2},{:.2},{:.3},{:.3},{:.3},{:.3}\n",
+            "{},{},{},{},{},{:.6},{:.6},{:.2},{:.2},{:.2},{:.2},{:.3},{:.3},{:.3},{:.3},{},{},{},{:.3},{:.3},{:.3},{:.3}\n",
             csv_escape(row.scenario.as_str()),
             csv_escape(row.transport.as_str()),
             row.payload_bytes,
@@ -774,6 +1266,13 @@ fn write_matrix_csv(path: &Path, rows: &[MatrixRow]) {
             row.latency.p95_ms,
             row.latency.p99_ms,
             row.latency.max_ms,
+            row.churn_successes,
+            row.churn_failures,
+            row.churn_timeouts,
+            row.churn_completion_p50_ms,
+            row.churn_completion_p95_ms,
+            row.churn_recovery_p50_ms,
+            row.churn_recovery_p95_ms,
         ));
     }
 
@@ -785,6 +1284,19 @@ fn csv_escape(value: &str) -> String {
         format!("\"{}\"", value.replace('"', "\"\""))
     } else {
         value.to_owned()
+    }
+}
+
+fn completion_ns_plus(a: u128, b: u128) -> u128 {
+    a.saturating_add(b)
+}
+
+fn rate(count: u64, elapsed: Duration) -> f64 {
+    let secs = elapsed.as_secs_f64();
+    if secs == 0.0 {
+        0.0
+    } else {
+        count as f64 / secs
     }
 }
 

@@ -285,8 +285,9 @@ async fn run_saturated_zenoh_pubsub(config: &BenchConfig, payload: &[u8]) -> Ben
         subscriber_sessions.len(),
     );
 
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    tokio::time::sleep(Duration::from_millis(settle_ms(config))).await;
 
+    let baseline = Instant::now();
     let expected_per_subscriber = config.messages;
     let mut subscriber_tasks = JoinSet::new();
     for subscriber in subscribers {
@@ -294,10 +295,13 @@ async fn run_saturated_zenoh_pubsub(config: &BenchConfig, payload: &[u8]) -> Ben
         subscriber_tasks.spawn(async move {
             let mut metrics = SubscriberMetrics::default();
             for _ in 0..expected_per_subscriber {
-                let sample = subscriber.recv_async().await.unwrap();
+                let sample = tokio::time::timeout(RECV_TIMEOUT, subscriber.recv_async())
+                    .await
+                    .expect("zenoh subscriber recv_async timed out")
+                    .unwrap();
                 let bytes = sample.payload().to_bytes();
                 let (_, _, sent_at_ns, received_payload) = decode_message(bytes.as_ref());
-                let latency_ns = now_nanos().saturating_sub(sent_at_ns);
+                let latency_ns = baseline.elapsed().as_nanos().saturating_sub(sent_at_ns);
 
                 assert_eq!(received_payload.len(), expected_payload_len);
                 metrics.received_messages += 1;
@@ -308,13 +312,33 @@ async fn run_saturated_zenoh_pubsub(config: &BenchConfig, payload: &[u8]) -> Ben
         });
     }
 
+    let per_publisher = split_messages(config.messages, publishers.len());
+    let base_sequences = base_sequences(&per_publisher);
     let started = Instant::now();
+    let mut send_tasks = JoinSet::new();
+    for (publisher_idx, publisher) in publishers.into_iter().enumerate() {
+        let count = per_publisher[publisher_idx];
+        let base = base_sequences[publisher_idx];
+        let payload_owned = payload.to_vec();
+        send_tasks.spawn(async move {
+            let mut local_bytes = 0u64;
+            for i in 0..count as u64 {
+                let sequence = base + i;
+                let encoded = encode_message(
+                    publisher_idx as u32,
+                    sequence,
+                    baseline.elapsed().as_nanos(),
+                    &payload_owned,
+                );
+                local_bytes += encoded.len() as u64;
+                publisher.put(encoded).await.unwrap();
+            }
+            local_bytes
+        });
+    }
     let mut offered_bytes = 0u64;
-    for sequence in 0..config.messages as u64 {
-        let publisher_idx = (sequence as usize) % publishers.len();
-        let encoded = encode_message(publisher_idx as u32, sequence, now_nanos(), payload);
-        offered_bytes += encoded.len() as u64;
-        publishers[publisher_idx].put(encoded).await.unwrap();
+    while let Some(result) = send_tasks.join_next().await {
+        offered_bytes += result.unwrap();
     }
     let send_elapsed = started.elapsed();
 
@@ -390,8 +414,9 @@ async fn run_saturated_zenoh_mls_pubsub(config: &BenchConfig, payload: &[u8]) ->
         subscribers.len(),
     );
 
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    tokio::time::sleep(Duration::from_millis(settle_ms(config))).await;
 
+    let baseline = Instant::now();
     let expected_per_subscriber = config.messages;
     let mut subscriber_tasks = JoinSet::new();
     for subscriber in subscribers {
@@ -399,13 +424,16 @@ async fn run_saturated_zenoh_mls_pubsub(config: &BenchConfig, payload: &[u8]) ->
         subscriber_tasks.spawn(async move {
             let mut metrics = SubscriberMetrics::default();
             for _ in 0..expected_per_subscriber {
-                let content = subscriber.recv_async().await.unwrap();
+                let content = tokio::time::timeout(RECV_TIMEOUT, subscriber.recv_async())
+                    .await
+                    .expect("zenoh-mls subscriber recv_async timed out")
+                    .unwrap();
                 let bytes = match content {
                     ProcessedMessageContent::ApplicationMessage(app_msg) => app_msg.into_bytes(),
                     other => panic!("expected application message, got {other:?}"),
                 };
                 let (_, _, sent_at_ns, received_payload) = decode_message(bytes.as_slice());
-                let latency_ns = now_nanos().saturating_sub(sent_at_ns);
+                let latency_ns = baseline.elapsed().as_nanos().saturating_sub(sent_at_ns);
 
                 assert_eq!(received_payload.len(), expected_payload_len);
                 metrics.received_messages += 1;
@@ -416,13 +444,33 @@ async fn run_saturated_zenoh_mls_pubsub(config: &BenchConfig, payload: &[u8]) ->
         });
     }
 
+    let per_publisher = split_messages(config.messages, publishers.len());
+    let base_sequences = base_sequences(&per_publisher);
     let started = Instant::now();
+    let mut send_tasks = JoinSet::new();
+    for (publisher_idx, publisher) in publishers.into_iter().enumerate() {
+        let count = per_publisher[publisher_idx];
+        let base = base_sequences[publisher_idx];
+        let payload_owned = payload.to_vec();
+        send_tasks.spawn(async move {
+            let mut local_bytes = 0u64;
+            for i in 0..count as u64 {
+                let sequence = base + i;
+                let encoded = encode_message(
+                    publisher_idx as u32,
+                    sequence,
+                    baseline.elapsed().as_nanos(),
+                    &payload_owned,
+                );
+                local_bytes += encoded.len() as u64;
+                publisher.put(encoded).await.unwrap();
+            }
+            local_bytes
+        });
+    }
     let mut offered_bytes = 0u64;
-    for sequence in 0..config.messages as u64 {
-        let publisher_idx = (sequence as usize) % publishers.len();
-        let encoded = encode_message(publisher_idx as u32, sequence, now_nanos(), payload);
-        offered_bytes += encoded.len() as u64;
-        publishers[publisher_idx].put(encoded).await.unwrap();
+    while let Some(result) = send_tasks.join_next().await {
+        offered_bytes += result.unwrap();
     }
     let send_elapsed = started.elapsed();
 
@@ -467,8 +515,9 @@ async fn run_sequential_zenoh_pubsub(config: &BenchConfig, payload: &[u8]) -> Be
         subscriber_sessions.len(),
     );
 
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    tokio::time::sleep(Duration::from_millis(settle_ms(config))).await;
 
+    let baseline = Instant::now();
     let started = Instant::now();
     let mut offered_bytes = 0u64;
     let mut delivered_messages = 0u64;
@@ -477,16 +526,26 @@ async fn run_sequential_zenoh_pubsub(config: &BenchConfig, payload: &[u8]) -> Be
 
     for sequence in 0..config.messages as u64 {
         let publisher_idx = (sequence as usize) % publishers.len();
-        let encoded = encode_message(publisher_idx as u32, sequence, now_nanos(), payload);
+        let encoded = encode_message(
+            publisher_idx as u32,
+            sequence,
+            baseline.elapsed().as_nanos(),
+            payload,
+        );
         offered_bytes += encoded.len() as u64;
         publishers[publisher_idx].put(encoded).await.unwrap();
 
-        let samples = join_all(subscribers.iter().map(|subscriber| subscriber.recv_async())).await;
+        let samples = tokio::time::timeout(
+            RECV_TIMEOUT,
+            join_all(subscribers.iter().map(|subscriber| subscriber.recv_async())),
+        )
+        .await
+        .expect("zenoh sequential recv timed out");
         for sample in samples {
             let sample = sample.unwrap();
             let bytes = sample.payload().to_bytes();
             let (_, _, sent_at_ns, received_payload) = decode_message(bytes.as_ref());
-            let latency_ns = now_nanos().saturating_sub(sent_at_ns);
+            let latency_ns = baseline.elapsed().as_nanos().saturating_sub(sent_at_ns);
 
             assert_eq!(received_payload.len(), payload.len());
             delivered_messages += 1;
@@ -565,8 +624,9 @@ async fn run_sequential_zenoh_mls_pubsub(config: &BenchConfig, payload: &[u8]) -
         subscribers.len(),
     );
 
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    tokio::time::sleep(Duration::from_millis(settle_ms(config))).await;
 
+    let baseline = Instant::now();
     let started = Instant::now();
     let mut offered_bytes = 0u64;
     let mut delivered_messages = 0u64;
@@ -575,11 +635,21 @@ async fn run_sequential_zenoh_mls_pubsub(config: &BenchConfig, payload: &[u8]) -
 
     for sequence in 0..config.messages as u64 {
         let publisher_idx = (sequence as usize) % publishers.len();
-        let encoded = encode_message(publisher_idx as u32, sequence, now_nanos(), payload);
+        let encoded = encode_message(
+            publisher_idx as u32,
+            sequence,
+            baseline.elapsed().as_nanos(),
+            payload,
+        );
         offered_bytes += encoded.len() as u64;
         publishers[publisher_idx].put(encoded).await.unwrap();
 
-        let contents = join_all(subscribers.iter().map(|subscriber| subscriber.recv_async())).await;
+        let contents = tokio::time::timeout(
+            RECV_TIMEOUT,
+            join_all(subscribers.iter().map(|subscriber| subscriber.recv_async())),
+        )
+        .await
+        .expect("zenoh-mls sequential recv timed out");
         for content in contents {
             let content = content.unwrap();
             let bytes = match content {
@@ -587,7 +657,7 @@ async fn run_sequential_zenoh_mls_pubsub(config: &BenchConfig, payload: &[u8]) -
                 other => panic!("expected application message, got {other:?}"),
             };
             let (_, _, sent_at_ns, received_payload) = decode_message(bytes.as_slice());
-            let latency_ns = now_nanos().saturating_sub(sent_at_ns);
+            let latency_ns = baseline.elapsed().as_nanos().saturating_sub(sent_at_ns);
 
             assert_eq!(received_payload.len(), payload.len());
             delivered_messages += 1;
@@ -637,8 +707,8 @@ fn print_matrix_report(rows: &[MatrixRow]) {
         "payload",
         "pubs",
         "subs",
-        "send s",
-        "complete s",
+        "send ms",
+        "complete ms",
         "offered msg/s",
         "delivered msg/s",
         "offered B/s",
@@ -656,8 +726,8 @@ fn print_matrix_report(rows: &[MatrixRow]) {
             row.payload_bytes.to_string(),
             row.publishers.to_string(),
             row.subscribers.to_string(),
-            format!("{:.3}", row.send_elapsed_s),
-            format!("{:.3}", row.completion_elapsed_s),
+            format!("{:.3}", row.send_elapsed_s * 1_000.0),
+            format!("{:.3}", row.completion_elapsed_s * 1_000.0),
             format!("{:.2}", row.offered_msg_s),
             format!("{:.2}", row.delivered_msg_s),
             format!("{:.2}", row.offered_bytes_s),
@@ -688,7 +758,7 @@ fn write_matrix_csv(path: &Path, rows: &[MatrixRow]) {
 
     for row in rows {
         csv.push_str(&format!(
-            "{},{},{},{},{},{:.3},{:.3},{:.2},{:.2},{:.2},{:.2},{:.3},{:.3},{:.3},{:.3}\n",
+            "{},{},{},{},{},{:.6},{:.6},{:.2},{:.2},{:.2},{:.2},{:.3},{:.3},{:.3},{:.3}\n",
             csv_escape(row.scenario.as_str()),
             csv_escape(row.transport.as_str()),
             row.payload_bytes,
@@ -770,11 +840,30 @@ fn decode_message(bytes: &[u8]) -> (u32, u64, u128, &[u8]) {
     (publisher_id, sequence, send_time_ns, payload)
 }
 
-fn now_nanos() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos()
+fn settle_ms(config: &BenchConfig) -> u64 {
+    let sessions = (config.topology.publishers + config.topology.subscribers) as u64;
+    300 + 50 * sessions
+}
+
+const RECV_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn split_messages(total: usize, partitions: usize) -> Vec<usize> {
+    assert!(partitions > 0);
+    let base = total / partitions;
+    let rem = total % partitions;
+    (0..partitions)
+        .map(|i| base + if i < rem { 1 } else { 0 })
+        .collect()
+}
+
+fn base_sequences(per_partition: &[usize]) -> Vec<u64> {
+    let mut acc = 0u64;
+    let mut out = Vec::with_capacity(per_partition.len());
+    for &n in per_partition {
+        out.push(acc);
+        acc += n as u64;
+    }
+    out
 }
 
 fn node_ids(prefix: &str, count: usize) -> Vec<String> {

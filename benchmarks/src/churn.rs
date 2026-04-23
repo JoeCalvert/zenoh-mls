@@ -61,6 +61,14 @@ async fn run_zenoh_mls_pubsub(config: &BenchConfig, payload: &[u8]) -> BenchResu
     let key_expr = benchmark_key_expr(config);
     let publisher_ids = node_ids("publisher", config.topology.publishers);
     let subscriber_ids = node_ids("subscriber", config.topology.subscribers);
+    let membership_service_id = "membership-service";
+
+    let membership_service_session = MlsSession::open(ZenohMlsConfig {
+        mls_identity: membership_service_id.as_bytes().to_vec(),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
 
     let mut publisher_sessions = Vec::new();
     for id in &publisher_ids {
@@ -86,7 +94,7 @@ async fn run_zenoh_mls_pubsub(config: &BenchConfig, payload: &[u8]) -> BenchResu
         );
     }
 
-    publisher_sessions[0]
+    membership_service_session
         .enable_mls(&key_expr, Arc::new(AllowAllAuthService))
         .await
         .unwrap();
@@ -141,9 +149,10 @@ async fn run_zenoh_mls_pubsub(config: &BenchConfig, payload: &[u8]) -> BenchResu
     }
 
     println!(
-        "opened churn benchmark: {} publishers, {} subscribers; membership service on publisher-0; periodic concurrent self-updates enabled",
+        "opened churn benchmark: {} publishers, {} subscribers; membership service on dedicated node {}; periodic concurrent self-updates enabled",
         publishers.len(),
         active_expected.len(),
+        membership_service_id,
     );
 
     tokio::time::sleep(Duration::from_millis(settle_ms(config))).await;

@@ -8,9 +8,12 @@
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 use openmls::prelude::tls_codec::Serialize;
-use openmls::prelude::{
-    DeserializeBytes, KeyPackage, KeyPackageIn, ProcessedMessageContent, Proposal, ProtocolMessage,
-    ProtocolVersion, RatchetTreeIn, Sender,
+use openmls::{
+    group::{ProcessMessageError, ValidationError},
+    prelude::{
+        DeserializeBytes, KeyPackage, KeyPackageIn, ProcessedMessageContent, Proposal,
+        ProtocolMessage, ProtocolVersion, RatchetTreeIn, Sender,
+    },
 };
 use openmls_traits::OpenMlsProvider;
 use sha2::{Digest, Sha256};
@@ -157,6 +160,15 @@ struct BatchWorker {
     receiver: mpsc::Receiver<BatchCommand>,
     batch_grace_period: Duration,
     max_batch_size: usize,
+}
+
+fn is_local_pending_proposal_error(err: &Error) -> bool {
+    matches!(
+        err,
+        Error::ProcessMessage(ProcessMessageError::ValidationError(
+            ValidationError::CannotDecryptOwnMessage | ValidationError::WrongEpoch
+        ))
+    )
 }
 
 impl BatchWorker {
@@ -429,6 +441,11 @@ impl BatchWorker {
                 if public_message.sender() == &Sender::Member(own_leaf_index)
         );
 
+        if locally_originated && self.group.has_pending_proposals().await {
+            tracing::debug!("using locally queued proposal for membership request");
+            return Ok(Some(PreparedProposal::LocalPending));
+        }
+
         let processed_message = match self
             .group
             .process_message(self.session.provider(), protocol_message)
@@ -436,10 +453,10 @@ impl BatchWorker {
         {
             Ok(processed_message) => processed_message,
             Err(err) => {
-                if locally_originated && self.group.has_pending_proposals().await {
+                if locally_originated && is_local_pending_proposal_error(&err) {
                     tracing::debug!(
                         error = %err,
-                        "using locally queued proposal for membership request"
+                        "using locally queued proposal for membership request after local proposal processing error"
                     );
                     return Ok(Some(PreparedProposal::LocalPending));
                 }

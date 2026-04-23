@@ -3,6 +3,8 @@
 //! This module provides the [`MlsPublisher`] type for sending encrypted
 //! messages to an MLS group.
 
+use std::{sync::Arc, time::Duration};
+
 use openmls::prelude::tls_codec::Serialize;
 use zenoh::{
     bytes::{Encoding, ZBytes},
@@ -11,7 +13,9 @@ use zenoh::{
 
 use crate::api::{group_runtime::GroupRuntime, session::MlsSession};
 use crate::error::{Error, Result};
-use std::sync::Arc;
+
+const PUBLISH_STATE_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
+const PUBLISH_STATE_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 /// An encrypted publisher for an MLS group.
 ///
@@ -62,6 +66,8 @@ impl MlsPublisher {
     /// - Publishing fails
     #[tracing::instrument(skip(self, payload))]
     pub async fn put(&self, payload: impl Into<ZBytes>) -> Result<()> {
+        wait_until_publishable(self.runtime.group(), self.runtime.key_expr()).await?;
+
         let payload = payload.into();
         let plaintext = payload.to_bytes();
         tracing::debug!(
@@ -108,5 +114,26 @@ impl MlsPublisher {
         self.session
             .release_local_group(self.runtime.key_expr())
             .await
+    }
+}
+
+async fn wait_until_publishable(
+    group: &crate::mls::group::GroupState,
+    key_expr: &zenoh::key_expr::OwnedKeyExpr,
+) -> Result<()> {
+    let deadline = tokio::time::Instant::now() + PUBLISH_STATE_WAIT_TIMEOUT;
+
+    loop {
+        if !group.has_pending_proposals().await && !group.has_pending_commit().await {
+            return Ok(());
+        }
+
+        if tokio::time::Instant::now() >= deadline {
+            return Err(Error::Timeout(format!(
+                "group {key_expr} stayed unpublishable while a membership change was in flight"
+            )));
+        }
+
+        tokio::time::sleep(PUBLISH_STATE_POLL_INTERVAL).await;
     }
 }

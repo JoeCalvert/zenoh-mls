@@ -4,6 +4,67 @@ use zenoh::key_expr::OwnedKeyExpr;
 use zenoh_mls::{AllowListAuthService, AuthOperation, MlsSession, ZenohMlsConfig};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn test_membership_service_host_can_self_update() {
+    let key_expr: OwnedKeyExpr = "test/self-update-host/data".parse().unwrap();
+    let publisher_identity = b"publisher-host-update";
+    let subscriber_identity = b"subscriber-host-update";
+    let auth_service = Arc::new(AllowListAuthService::new(HashMap::from([(
+        key_expr.clone(),
+        vec![
+            (publisher_identity.to_vec(), AuthOperation::Join),
+            (subscriber_identity.to_vec(), AuthOperation::Join),
+        ],
+    )])));
+
+    let publisher_session = MlsSession::open(ZenohMlsConfig {
+        mls_identity: publisher_identity.to_vec(),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+
+    publisher_session
+        .enable_mls(&key_expr, auth_service.clone())
+        .await
+        .unwrap();
+
+    let publisher = publisher_session
+        .declare_publisher(&key_expr, publisher_identity.to_vec())
+        .await
+        .unwrap();
+
+    let subscriber_session = MlsSession::open(ZenohMlsConfig {
+        mls_identity: subscriber_identity.to_vec(),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+
+    let subscriber = subscriber_session
+        .declare_subscriber(&key_expr, subscriber_identity.to_vec())
+        .await
+        .unwrap();
+
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+
+    publisher_session
+        .update_own_key_package(&key_expr)
+        .await
+        .unwrap();
+
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+
+    publisher.put(b"message-after-host-update").await.unwrap();
+
+    let content = subscriber.recv_async().await.unwrap();
+    let plaintext = match content {
+        openmls::prelude::ProcessedMessageContent::ApplicationMessage(msg) => msg.into_bytes(),
+        _ => panic!("Expected application message"),
+    };
+    assert_eq!(&plaintext[..], b"message-after-host-update");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn test_basic_pubsub_with_joining_subscribers() {
     let key_expr: OwnedKeyExpr = "test/pubsub/data".parse().unwrap();
     let publisher_identity = b"publisher";

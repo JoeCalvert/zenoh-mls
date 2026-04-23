@@ -11,9 +11,9 @@ use std::{
 
 use comfy_table::{ContentArrangement, Table, presets::UTF8_FULL};
 use common::{
-    BenchConfig, BenchResult, CASE_ENV, CHURN_PUBLISHERS, CHURN_SUBSCRIBERS, CSV_OUTPUT_DIR,
-    JSON_PREFIX, MESSAGES, MatrixRow, PAYLOAD_BYTES, PUBLISHERS, STEADY_SCENARIOS, SUBSCRIBERS,
-    Scenario, TRANSPORTS, Topology, Transport,
+    BenchConfig, BenchResult, CASE_ENV, CHURN_MESSAGES, CHURN_PAYLOAD_BYTES, CHURN_PUBLISHERS,
+    CHURN_SUBSCRIBERS, CSV_OUTPUT_DIR, JSON_PREFIX, MESSAGES, MatrixRow, PAYLOAD_BYTES, PUBLISHERS,
+    STEADY_SCENARIOS, SUBSCRIBERS, Scenario, TRANSPORTS, Topology, Transport,
 };
 use tracing_subscriber::EnvFilter;
 
@@ -39,17 +39,10 @@ impl MatrixSuite {
         }
     }
 
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Steady => "steady",
-            Self::Churn => "churn",
-        }
-    }
-
     fn report_title(self) -> &'static str {
         match self {
             Self::Steady => "Steady Benchmark Matrix Report",
-            Self::Churn => "Churn Benchmark Matrix Report",
+            Self::Churn => "Churn Benchmark Report",
         }
     }
 }
@@ -114,14 +107,14 @@ async fn run_matrix(suite: MatrixSuite) {
         rows.push(run_matrix_case(config));
     }
 
-    let csv_path = PathBuf::from(CSV_OUTPUT_DIR).join(format!(
-        "{}-benchmark-matrix-{}.csv",
-        suite.as_str(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs()
-    ));
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let csv_path = PathBuf::from(CSV_OUTPUT_DIR).join(match suite {
+        MatrixSuite::Steady => format!("steady-benchmark-matrix-{timestamp}.csv"),
+        MatrixSuite::Churn => format!("churn-benchmark-{timestamp}.csv"),
+    });
     write_matrix_csv(suite, &csv_path, &rows);
     print_matrix_report(suite, &rows);
     println!("CSV written to {}", csv_path.display());
@@ -162,26 +155,16 @@ fn build_steady_matrix_configs() -> Vec<BenchConfig> {
 }
 
 fn build_churn_matrix_configs() -> Vec<BenchConfig> {
-    let mut configs = Vec::new();
-
-    for &payload_bytes in PAYLOAD_BYTES {
-        for &publishers in CHURN_PUBLISHERS {
-            for &subscribers in CHURN_SUBSCRIBERS {
-                configs.push(BenchConfig {
-                    scenario: Scenario::Churn,
-                    transport: Transport::ZenohMls,
-                    topology: Topology {
-                        publishers,
-                        subscribers,
-                    },
-                    payload_bytes,
-                    messages: MESSAGES,
-                });
-            }
-        }
-    }
-
-    configs
+    vec![BenchConfig {
+        scenario: Scenario::Churn,
+        transport: Transport::ZenohMls,
+        topology: Topology {
+            publishers: CHURN_PUBLISHERS,
+            subscribers: CHURN_SUBSCRIBERS,
+        },
+        payload_bytes: CHURN_PAYLOAD_BYTES,
+        messages: CHURN_MESSAGES,
+    }]
 }
 
 fn run_matrix_case(config: &BenchConfig) -> MatrixRow {
@@ -251,6 +234,7 @@ fn print_steady_matrix_report(suite: MatrixSuite, rows: &[MatrixRow]) {
         "payload",
         "pubs",
         "subs",
+        "msgs",
         "send ms",
         "complete ms",
         "offered msg/s",
@@ -270,6 +254,7 @@ fn print_steady_matrix_report(suite: MatrixSuite, rows: &[MatrixRow]) {
             row.payload_bytes.to_string(),
             row.publishers.to_string(),
             row.subscribers.to_string(),
+            row.messages.to_string(),
             format!("{:.3}", row.send_elapsed_s * 1_000.0),
             format!("{:.3}", row.completion_elapsed_s * 1_000.0),
             format!("{:.2}", row.offered_msg_s),
@@ -296,6 +281,7 @@ fn print_churn_matrix_report(suite: MatrixSuite, rows: &[MatrixRow]) {
         "payload",
         "pubs",
         "subs",
+        "msgs",
         "send ms",
         "complete ms",
         "offered msg/s",
@@ -322,6 +308,7 @@ fn print_churn_matrix_report(suite: MatrixSuite, rows: &[MatrixRow]) {
             row.payload_bytes.to_string(),
             row.publishers.to_string(),
             row.subscribers.to_string(),
+            row.messages.to_string(),
             format!("{:.3}", row.send_elapsed_s * 1_000.0),
             format!("{:.3}", row.completion_elapsed_s * 1_000.0),
             format!("{:.2}", row.offered_msg_s),
@@ -376,17 +363,18 @@ fn ensure_csv_output_dir(path: &Path) {
 
 fn steady_matrix_csv(rows: &[MatrixRow]) -> String {
     let mut csv = String::from(
-        "scenario,transport,payload,pubs,subs,send_s,complete_s,offered_msg_s,delivered_msg_s,offered_B_s,delivered_B_s,p50_ms,p95_ms,p99_ms,max_ms\n",
+        "scenario,transport,payload,pubs,subs,messages,send_s,complete_s,offered_msg_s,delivered_msg_s,offered_B_s,delivered_B_s,p50_ms,p95_ms,p99_ms,max_ms\n",
     );
 
     for row in rows {
         csv.push_str(&format!(
-            "{},{},{},{},{},{:.6},{:.6},{:.2},{:.2},{:.2},{:.2},{:.3},{:.3},{:.3},{:.3}\n",
+            "{},{},{},{},{},{},{:.6},{:.6},{:.2},{:.2},{:.2},{:.2},{:.3},{:.3},{:.3},{:.3}\n",
             csv_escape(row.scenario.as_str()),
             csv_escape(row.transport.as_str()),
             row.payload_bytes,
             row.publishers,
             row.subscribers,
+            row.messages,
             row.send_elapsed_s,
             row.completion_elapsed_s,
             row.offered_msg_s,
@@ -405,17 +393,18 @@ fn steady_matrix_csv(rows: &[MatrixRow]) -> String {
 
 fn churn_matrix_csv(rows: &[MatrixRow]) -> String {
     let mut csv = String::from(
-        "scenario,transport,payload,pubs,subs,send_s,complete_s,offered_msg_s,delivered_msg_s,offered_B_s,delivered_B_s,p50_ms,p95_ms,p99_ms,max_ms,churn_successes,churn_failures,churn_timeouts,churn_completion_p50_ms,churn_completion_p95_ms,churn_recovery_p50_ms,churn_recovery_p95_ms\n",
+        "scenario,transport,payload,pubs,subs,messages,send_s,complete_s,offered_msg_s,delivered_msg_s,offered_B_s,delivered_B_s,p50_ms,p95_ms,p99_ms,max_ms,churn_successes,churn_failures,churn_timeouts,churn_completion_p50_ms,churn_completion_p95_ms,churn_recovery_p50_ms,churn_recovery_p95_ms\n",
     );
 
     for row in rows {
         csv.push_str(&format!(
-            "{},{},{},{},{},{:.6},{:.6},{:.2},{:.2},{:.2},{:.2},{:.3},{:.3},{:.3},{:.3},{},{},{},{:.3},{:.3},{:.3},{:.3}\n",
+            "{},{},{},{},{},{},{:.6},{:.6},{:.2},{:.2},{:.2},{:.2},{:.3},{:.3},{:.3},{:.3},{},{},{},{:.3},{:.3},{:.3},{:.3}\n",
             csv_escape(row.scenario.as_str()),
             csv_escape(row.transport.as_str()),
             row.payload_bytes,
             row.publishers,
             row.subscribers,
+            row.messages,
             row.send_elapsed_s,
             row.completion_elapsed_s,
             row.offered_msg_s,

@@ -1,6 +1,6 @@
 //! Shared client-side request submission for membership operations.
 
-use std::{future::Future, pin::Pin, time::Duration};
+use std::{future::Future, time::Duration};
 
 use openmls::prelude::MlsMessageOut;
 use openmls::prelude::tls_codec::Serialize;
@@ -16,28 +16,32 @@ use crate::{
 const NUM_RETRIES: usize = 3;
 const BASE_DELAY: u64 = 50;
 
-pub(crate) async fn retry_pending_proposal<F>(
+pub(crate) async fn retry_pending_proposal<R, F, Fut>(
     session: &MlsSession,
     group: &GroupState,
     key_expr: &OwnedKeyExpr,
-    to_request: impl Fn(Vec<u8>) -> MembershipRequest,
+    to_request: R,
     create_proposal: F,
 ) -> Result<()>
 where
-    F: FnMut() -> Pin<Box<dyn Future<Output = Result<MlsMessageOut>>>>,
+    R: Fn(Vec<u8>) -> MembershipRequest,
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<MlsMessageOut>> + Send,
 {
     retry_membership_request(session, group, key_expr, to_request, create_proposal).await
 }
 
-async fn retry_membership_request<F>(
+async fn retry_membership_request<R, F, Fut>(
     session: &MlsSession,
     group: &GroupState,
     key_expr: &OwnedKeyExpr,
-    to_request: impl Fn(Vec<u8>) -> MembershipRequest,
+    to_request: R,
     mut create_message: F,
 ) -> Result<()>
 where
-    F: FnMut() -> Pin<Box<dyn Future<Output = Result<MlsMessageOut>>>>,
+    R: Fn(Vec<u8>) -> MembershipRequest,
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<MlsMessageOut>> + Send,
 {
     let mut last_err = None;
 

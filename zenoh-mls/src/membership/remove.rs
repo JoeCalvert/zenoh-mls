@@ -39,7 +39,7 @@ pub(crate) async fn request_removal(
         move || {
             let group = group_for_proposal.clone();
             let session = session_for_proposal.clone();
-            Box::pin(async move {
+            async move {
                 group
                     .propose_remove_member(
                         session.provider(),
@@ -47,7 +47,7 @@ pub(crate) async fn request_removal(
                         member,
                     )
                     .await
-            })
+            }
         },
     )
     .await

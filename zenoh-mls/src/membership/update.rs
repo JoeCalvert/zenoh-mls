@@ -35,11 +35,11 @@ pub(crate) async fn request_self_update(
         move || {
             let group = group_for_proposal.clone();
             let session = session_for_proposal.clone();
-            Box::pin(async move {
+            async move {
                 group
                     .propose_self_update(session.provider(), session.identity().signature_keys())
                     .await
-            })
+            }
         },
     )
     .await

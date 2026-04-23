@@ -2,11 +2,12 @@ use std::{
     collections::{HashMap, HashSet},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
 
+use futures::future::join_all;
 use openmls::prelude::ProcessedMessageContent;
 use tokio::{
     sync::{Mutex, mpsc},
@@ -18,7 +19,8 @@ use zenoh_mls::{
 };
 
 use crate::common::{
-    BenchConfig, BenchResult, CHURN_CONVERGENCE_TIMEOUT, CHURN_OP_TIMEOUT, CHURN_SETTLE,
+    BenchConfig, BenchResult, CHURN_CONVERGENCE_TIMEOUT, CHURN_MLS_CONCURRENT_OPS,
+    CHURN_MLS_OP_INTERVAL, CHURN_OP_TIMEOUT, CHURN_RECOVERY_HEADROOM_MESSAGES, CHURN_SETTLE,
     CHURN_TRAFFIC_INTERVAL, ChurnStats, Scenario, Transport, benchmark_key_expr,
     completion_ns_plus, decode_message, encode_message, node_ids, settle_ms,
 };
@@ -39,6 +41,12 @@ enum SubscriberCommand {
 struct ChurnSubscriber {
     command_tx: mpsc::UnboundedSender<SubscriberCommand>,
     task: JoinHandle<MlsSubscriber>,
+}
+
+#[derive(Clone)]
+struct ScheduledMember {
+    label: String,
+    session: MlsSession,
 }
 
 pub(crate) async fn run(config: &BenchConfig, payload: &[u8]) -> BenchResult {
@@ -96,25 +104,44 @@ async fn run_zenoh_mls_pubsub(config: &BenchConfig, payload: &[u8]) -> BenchResu
 
     let baseline = Instant::now();
     let metrics = Arc::new(Mutex::new(ChurnTrafficMetrics::default()));
-    let stop = Arc::new(AtomicBool::new(false));
-    let sent_sequences = Arc::new(AtomicU64::new(0));
-
-    let mut active_subscribers = HashMap::new();
-    let mut active_expected = HashSet::new();
+    let active_expected: HashSet<String> = subscriber_ids.iter().cloned().collect();
+    let mut subscribers = Vec::new();
     for (session, id) in subscriber_sessions.iter().zip(&subscriber_ids) {
         let subscriber = session
             .declare_subscriber(&key_expr, id.as_bytes().to_vec())
             .await
             .unwrap();
-        active_expected.insert(id.clone());
-        active_subscribers.insert(
+        subscribers.push(spawn_churn_subscriber(
             id.clone(),
-            spawn_churn_subscriber(id.clone(), subscriber, baseline, metrics.clone()),
-        );
+            subscriber,
+            baseline,
+            metrics.clone(),
+        ));
+    }
+
+    let mut scheduled_members =
+        Vec::with_capacity(publisher_sessions.len() + subscriber_sessions.len());
+    let max_members = publisher_sessions.len().max(subscriber_sessions.len());
+    for index in 0..max_members {
+        if let (Some(session), Some(id)) = (publisher_sessions.get(index), publisher_ids.get(index))
+        {
+            scheduled_members.push(ScheduledMember {
+                label: id.clone(),
+                session: session.clone(),
+            });
+        }
+        if let (Some(session), Some(id)) =
+            (subscriber_sessions.get(index), subscriber_ids.get(index))
+        {
+            scheduled_members.push(ScheduledMember {
+                label: id.clone(),
+                session: session.clone(),
+            });
+        }
     }
 
     println!(
-        "opened churn benchmark: {} publishers, {} initial subscribers; membership service on publisher-0",
+        "opened churn benchmark: {} publishers, {} subscribers; membership service on publisher-0; periodic concurrent self-updates enabled",
         publishers.len(),
         active_expected.len(),
     );
@@ -122,23 +149,22 @@ async fn run_zenoh_mls_pubsub(config: &BenchConfig, payload: &[u8]) -> BenchResu
     tokio::time::sleep(Duration::from_millis(settle_ms(config))).await;
 
     let payload_owned = payload.to_vec();
-    let send_started = Instant::now();
-    let sender_stop = stop.clone();
-    let sender_sequences = sent_sequences.clone();
-    let sender_task = tokio::spawn(async move {
-        let mut offered_messages = 0u64;
-        let mut offered_bytes = 0u64;
-        let mut publisher_idx = 0usize;
+    let total_messages = config.messages as u64;
+    let sent_messages = Arc::new(AtomicU64::new(0));
 
-        while !sender_stop.load(Ordering::Relaxed) {
-            let sequence = sender_sequences.fetch_add(1, Ordering::Relaxed);
+    let send_started = Instant::now();
+    let sender_sent_messages = sent_messages.clone();
+    let sender_task = tokio::spawn(async move {
+        let mut offered_bytes = 0u64;
+
+        for sequence in 0..total_messages {
+            let publisher_idx = (sequence as usize) % publishers.len();
             let encoded = encode_message(
                 publisher_idx as u32,
                 sequence,
                 baseline.elapsed().as_nanos(),
                 &payload_owned,
             );
-            offered_messages += 1;
             offered_bytes += encoded.len() as u64;
             if let Err(err) = publishers[publisher_idx].put(encoded).await {
                 eprintln!(
@@ -146,131 +172,83 @@ async fn run_zenoh_mls_pubsub(config: &BenchConfig, payload: &[u8]) -> BenchResu
                     publisher_idx, sequence, err
                 );
             }
-            publisher_idx = (publisher_idx + 1) % publishers.len();
-            tokio::time::sleep(CHURN_TRAFFIC_INTERVAL).await;
+            sender_sent_messages.store(sequence + 1, Ordering::Relaxed);
+            if sequence + 1 < total_messages {
+                tokio::time::sleep(CHURN_TRAFFIC_INTERVAL).await;
+            }
         }
 
-        (offered_messages, offered_bytes)
+        offered_bytes
     });
 
-    let mut churn = ChurnStats::default();
+    let ops_key_expr = key_expr.clone();
+    let ops_expected = active_expected.clone();
+    let ops_metrics = metrics.clone();
+    let ops_sent_messages = sent_messages.clone();
+    let ops_task = tokio::spawn(async move {
+        let mut churn = ChurnStats::default();
+        if scheduled_members.is_empty() {
+            return churn;
+        }
 
-    run_churn_operation(
-        &mut churn,
-        "subscriber-0 update_own_key_package",
-        async {
-            subscriber_sessions[0]
-                .update_own_key_package(&key_expr)
-                .await
-        },
-        &sent_sequences,
-        &metrics,
-        &active_expected,
-    )
-    .await;
+        let batch_size = CHURN_MLS_CONCURRENT_OPS.min(scheduled_members.len()).max(1);
+        let stop_at = total_messages.saturating_sub(CHURN_RECOVERY_HEADROOM_MESSAGES);
+        let mut cursor = 0usize;
 
-    let join0_id = "joiner-0".to_string();
-    if let Some(handle) = join_churn_subscriber(
-        &mut churn,
-        &key_expr,
-        &join0_id,
-        &sent_sequences,
-        &metrics,
-        &active_expected,
-        baseline,
-    )
-    .await
-    {
-        active_expected.insert(join0_id.clone());
-        active_subscribers.insert(join0_id.clone(), handle);
-    }
+        tokio::time::sleep(CHURN_MLS_OP_INTERVAL).await;
 
-    run_churn_operation(
-        &mut churn,
-        "publisher-0 update_own_key_package",
-        async {
-            publisher_sessions[0]
-                .update_own_key_package(&key_expr)
-                .await
-        },
-        &sent_sequences,
-        &metrics,
-        &active_expected,
-    )
-    .await;
+        while ops_sent_messages.load(Ordering::Relaxed) < stop_at {
+            let members = select_member_batch(&scheduled_members, cursor, batch_size);
+            cursor = (cursor + batch_size) % scheduled_members.len();
+            run_churn_update_batch(
+                &mut churn,
+                &ops_key_expr,
+                members,
+                &ops_sent_messages,
+                &ops_metrics,
+                &ops_expected,
+            )
+            .await;
 
-    if let Some(subscriber) = active_subscribers.remove(&subscriber_ids[0]) {
-        active_expected.remove(&subscriber_ids[0]);
-        run_churn_operation(
-            &mut churn,
-            "subscriber-0 stop and undeclare",
-            async move {
-                let _ = subscriber.command_tx.send(SubscriberCommand::Stop);
-                let subscriber = subscriber.task.await.unwrap();
-                subscriber.undeclare().await
-            },
-            &sent_sequences,
-            &metrics,
-            &active_expected,
-        )
-        .await;
-    }
+            if ops_sent_messages.load(Ordering::Relaxed) >= stop_at {
+                break;
+            }
 
-    let join1_id = "joiner-1".to_string();
-    if let Some(handle) = join_churn_subscriber(
-        &mut churn,
-        &key_expr,
-        &join1_id,
-        &sent_sequences,
-        &metrics,
-        &active_expected,
-        baseline,
-    )
-    .await
-    {
-        active_expected.insert(join1_id.clone());
-        active_subscribers.insert(join1_id.clone(), handle);
-    }
+            tokio::time::sleep(CHURN_MLS_OP_INTERVAL).await;
+        }
 
-    if active_subscribers.contains_key(&join0_id) {
-        active_expected.remove(&join0_id);
-        let remove_label = format!("remove {join0_id}");
-        run_churn_operation(
-            &mut churn,
-            &remove_label,
-            async {
-                publisher_sessions[0]
-                    .remove_member(&key_expr, join0_id.as_bytes())
-                    .await
-            },
-            &sent_sequences,
-            &metrics,
-            &active_expected,
-        )
-        .await;
-        if let Some(handle) = active_subscribers.remove(&join0_id) {
-            let _ = handle.command_tx.send(SubscriberCommand::Stop);
-            let _ = handle.task.await;
+        churn
+    });
+
+    let offered_bytes = sender_task.await.unwrap();
+    let send_elapsed = send_started.elapsed();
+    let churn = ops_task.await.unwrap();
+
+    if let Some(final_sequence) = total_messages.checked_sub(1) {
+        if wait_for_convergence(final_sequence, &metrics, &active_expected)
+            .await
+            .is_none()
+        {
+            eprintln!(
+                "[churn] final traffic convergence timed out: {}",
+                convergence_diagnostics(final_sequence, &metrics, &active_expected).await
+            );
         }
     }
 
-    tokio::time::sleep(Duration::from_millis(250)).await;
-    stop.store(true, Ordering::Relaxed);
-    let (offered_messages, offered_bytes) = sender_task.await.unwrap();
-    let send_elapsed = send_started.elapsed();
+    let completion_elapsed = send_started.elapsed();
 
-    for (_, subscriber) in active_subscribers {
+    for subscriber in subscribers {
         let _ = subscriber.command_tx.send(SubscriberCommand::Stop);
         let _ = subscriber.task.await;
     }
 
-    let completion_elapsed = send_started.elapsed();
     let metrics = Arc::try_unwrap(metrics)
         .expect("churn metrics still shared")
         .into_inner();
 
     BenchResult {
-        offered_messages,
+        offered_messages: total_messages,
         offered_bytes,
         delivered_messages: metrics.delivered_messages,
         delivered_bytes: metrics.delivered_bytes,
@@ -279,6 +257,57 @@ async fn run_zenoh_mls_pubsub(config: &BenchConfig, payload: &[u8]) -> BenchResu
         latencies_ns: metrics.latencies_ns,
         churn: Some(churn),
     }
+}
+
+fn select_member_batch(
+    scheduled_members: &[ScheduledMember],
+    start: usize,
+    batch_size: usize,
+) -> Vec<ScheduledMember> {
+    (0..batch_size)
+        .map(|offset| scheduled_members[(start + offset) % scheduled_members.len()].clone())
+        .collect()
+}
+
+async fn run_churn_update_batch(
+    churn: &mut ChurnStats,
+    key_expr: &OwnedKeyExpr,
+    members: Vec<ScheduledMember>,
+    sent_messages: &Arc<AtomicU64>,
+    metrics: &Arc<Mutex<ChurnTrafficMetrics>>,
+    active_expected: &HashSet<String>,
+) {
+    let label = format!(
+        "concurrent self-update [{}]",
+        members
+            .iter()
+            .map(|member| member.label.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let key_expr = key_expr.clone();
+
+    run_churn_operation(
+        churn,
+        &label,
+        async move {
+            let results = join_all(members.into_iter().map(|member| {
+                let key_expr = key_expr.clone();
+                async move { member.session.update_own_key_package(&key_expr).await }
+            }))
+            .await;
+
+            for result in results {
+                result?;
+            }
+
+            Ok(())
+        },
+        sent_messages,
+        metrics,
+        active_expected,
+    )
+    .await;
 }
 
 fn spawn_churn_subscriber(
@@ -304,7 +333,13 @@ fn spawn_churn_subscriber(
                             guard.delivered_messages += 1;
                             guard.delivered_bytes += bytes.len() as u64;
                             guard.latencies_ns.push(latency_ns);
-                            guard.last_sequences.insert(task_identity.clone(), sequence);
+                            guard
+                                .last_sequences
+                                .entry(task_identity.clone())
+                                .and_modify(|last_sequence| {
+                                    *last_sequence = (*last_sequence).max(sequence);
+                                })
+                                .or_insert(sequence);
                         }
                         Ok(_) => {}
                         Err(err) if is_message_failure(&err) => {
@@ -330,93 +365,11 @@ fn spawn_churn_subscriber(
     ChurnSubscriber { command_tx, task }
 }
 
-async fn join_churn_subscriber(
-    churn: &mut ChurnStats,
-    key_expr: &OwnedKeyExpr,
-    identity: &str,
-    sent_sequences: &Arc<AtomicU64>,
-    metrics: &Arc<Mutex<ChurnTrafficMetrics>>,
-    active_expected: &HashSet<String>,
-    baseline: Instant,
-) -> Option<ChurnSubscriber> {
-    let op_started = Instant::now();
-    let session = match tokio::time::timeout(
-        CHURN_OP_TIMEOUT,
-        MlsSession::open(ZenohMlsConfig {
-            mls_identity: identity.as_bytes().to_vec(),
-            ..Default::default()
-        }),
-    )
-    .await
-    {
-        Ok(Ok(session)) => session,
-        Ok(Err(err)) => {
-            eprintln!("[churn subscriber={identity}] open failed: {err}");
-            churn.failures += 1;
-            return None;
-        }
-        Err(_) => {
-            eprintln!(
-                "[churn subscriber={identity}] open timed out after {} ms",
-                CHURN_OP_TIMEOUT.as_millis()
-            );
-            churn.timeouts += 1;
-            return None;
-        }
-    };
-
-    let subscriber = match tokio::time::timeout(
-        CHURN_OP_TIMEOUT,
-        session.declare_subscriber(key_expr, identity.as_bytes().to_vec()),
-    )
-    .await
-    {
-        Ok(Ok(subscriber)) => subscriber,
-        Ok(Err(err)) => {
-            eprintln!("[churn subscriber={identity}] declare_subscriber failed: {err}");
-            churn.failures += 1;
-            return None;
-        }
-        Err(_) => {
-            eprintln!(
-                "[churn subscriber={identity}] declare_subscriber timed out after {} ms",
-                CHURN_OP_TIMEOUT.as_millis()
-            );
-            churn.timeouts += 1;
-            return None;
-        }
-    };
-
-    let completion_ns = op_started.elapsed().as_nanos();
-    churn.completion_latencies_ns.push(completion_ns);
-
-    let handle =
-        spawn_churn_subscriber(identity.to_string(), subscriber, baseline, metrics.clone());
-
-    let mut expected = active_expected.clone();
-    expected.insert(identity.to_string());
-    let target_sequence = sent_sequences.load(Ordering::Relaxed).saturating_add(1);
-    if let Some(recovery_ns) = wait_for_convergence(target_sequence, metrics, &expected).await {
-        churn.successes += 1;
-        churn
-            .recovery_latencies_ns
-            .push(completion_ns_plus(completion_ns, recovery_ns));
-    } else {
-        eprintln!(
-            "[churn subscriber={identity}] join completed but convergence timed out: {}",
-            convergence_diagnostics(target_sequence, metrics, &expected).await
-        );
-        churn.timeouts += 1;
-    }
-
-    Some(handle)
-}
-
 async fn run_churn_operation<F>(
     churn: &mut ChurnStats,
     label: &str,
     operation: F,
-    sent_sequences: &Arc<AtomicU64>,
+    sent_messages: &Arc<AtomicU64>,
     metrics: &Arc<Mutex<ChurnTrafficMetrics>>,
     active_expected: &HashSet<String>,
 ) where
@@ -429,7 +382,7 @@ async fn run_churn_operation<F>(
     match result {
         Ok(Ok(())) => {
             churn.completion_latencies_ns.push(completion_ns);
-            let target_sequence = sent_sequences.load(Ordering::Relaxed).saturating_add(1);
+            let target_sequence = sent_messages.load(Ordering::Relaxed).saturating_sub(1);
             if let Some(recovery_ns) =
                 wait_for_convergence(target_sequence, metrics, active_expected).await
             {

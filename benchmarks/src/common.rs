@@ -43,10 +43,15 @@ pub(crate) const TRANSPORTS: &[Transport] = &[Transport::Zenoh, Transport::Zenoh
 pub(crate) const PAYLOAD_BYTES: &[usize] = &[32, 256, 1024];
 pub(crate) const PUBLISHERS: &[usize] = &[1, 2, 4, 8];
 pub(crate) const SUBSCRIBERS: &[usize] = &[1, 2, 4, 8];
-pub(crate) const CHURN_PUBLISHERS: &[usize] = &[1, 2];
-pub(crate) const CHURN_SUBSCRIBERS: &[usize] = &[2, 4, 8];
 pub(crate) const MESSAGES: usize = 100;
+pub(crate) const CHURN_PUBLISHERS: usize = 4;
+pub(crate) const CHURN_SUBSCRIBERS: usize = 4;
+pub(crate) const CHURN_PAYLOAD_BYTES: usize = 256;
+pub(crate) const CHURN_MESSAGES: usize = 1000;
 pub(crate) const CHURN_TRAFFIC_INTERVAL: Duration = Duration::from_millis(10);
+pub(crate) const CHURN_MLS_OP_INTERVAL: Duration = Duration::from_millis(500);
+pub(crate) const CHURN_MLS_CONCURRENT_OPS: usize = 4;
+pub(crate) const CHURN_RECOVERY_HEADROOM_MESSAGES: u64 = 100;
 pub(crate) const CHURN_OP_TIMEOUT: Duration = Duration::from_secs(15);
 pub(crate) const CHURN_CONVERGENCE_TIMEOUT: Duration = Duration::from_secs(15);
 pub(crate) const CHURN_SETTLE: Duration = Duration::from_millis(250);
@@ -96,6 +101,7 @@ pub(crate) struct MatrixRow {
     pub(crate) transport: Transport,
     pub(crate) publishers: usize,
     pub(crate) subscribers: usize,
+    pub(crate) messages: usize,
     pub(crate) payload_bytes: usize,
     pub(crate) send_elapsed_s: f64,
     pub(crate) completion_elapsed_s: f64,
@@ -125,6 +131,7 @@ impl MatrixRow {
             transport: config.transport,
             publishers: config.topology.publishers,
             subscribers: config.topology.subscribers,
+            messages: config.messages,
             payload_bytes: config.payload_bytes,
             send_elapsed_s: result.send_elapsed.as_secs_f64(),
             completion_elapsed_s: result.completion_elapsed.as_secs_f64(),

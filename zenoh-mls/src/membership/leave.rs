@@ -32,11 +32,11 @@ pub(crate) async fn request_leave(session: &MlsSession, key_expr: &OwnedKeyExpr)
         move || {
             let group = group_for_proposal.clone();
             let session = session_for_proposal.clone();
-            Box::pin(async move {
+            async move {
                 group
                     .leave_group(session.provider(), session.identity().signature_keys())
                     .await
-            })
+            }
         },
     )
     .await

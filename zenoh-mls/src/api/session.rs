@@ -248,7 +248,9 @@ impl MlsSession {
             )))?;
 
         tracing::debug!(key_expression=%key_expr, "creating MLS message");
-        while runtime.group().has_pending_proposals().await || runtime.group().has_pending_commit().await {
+        while runtime.group().has_pending_proposals().await
+            || runtime.group().has_pending_commit().await
+        {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         let encrypted_payload = runtime

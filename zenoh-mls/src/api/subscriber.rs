@@ -89,15 +89,22 @@ impl MlsSubscriber {
         let processed_message = match self
             .runtime
             .group()
-            .process_message(self.session.provider(), decode_protocol_message(&ciphertext)?)
+            .process_message(
+                self.session.provider(),
+                decode_protocol_message(&ciphertext)?,
+            )
             .await
         {
             Ok(processed_message) => processed_message,
             Err(err) if is_wrong_epoch(&err) => {
-                catch_up_group(&self.session, self.runtime.key_expr(), self.runtime.group()).await?;
+                catch_up_group(&self.session, self.runtime.key_expr(), self.runtime.group())
+                    .await?;
                 self.runtime
                     .group()
-                    .process_message(self.session.provider(), decode_protocol_message(&ciphertext)?)
+                    .process_message(
+                        self.session.provider(),
+                        decode_protocol_message(&ciphertext)?,
+                    )
                     .await?
             }
             Err(err) => return Err(err),
@@ -183,7 +190,10 @@ async fn query_commit_history(
     let sample = reply.result().map_err(|err| {
         let error_payload = err.payload().to_bytes();
         let error_message = String::from_utf8_lossy(&error_payload);
-        Error::UnexpectedMessageType(format!("commit history query failed: {}", error_message.trim()))
+        Error::UnexpectedMessageType(format!(
+            "commit history query failed: {}",
+            error_message.trim()
+        ))
     })?;
 
     let response: CommitHistoryResponse = postcard::from_bytes(&sample.payload().to_bytes())

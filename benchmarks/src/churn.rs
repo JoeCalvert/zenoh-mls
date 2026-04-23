@@ -21,8 +21,8 @@ use zenoh_mls::{
 use crate::common::{
     BenchConfig, BenchResult, CHURN_CONVERGENCE_TIMEOUT, CHURN_MLS_CONCURRENT_OPS,
     CHURN_MLS_OP_INTERVAL, CHURN_OP_TIMEOUT, CHURN_RECOVERY_HEADROOM_MESSAGES, CHURN_SETTLE,
-    CHURN_TRAFFIC_INTERVAL, ChurnStats, Scenario, Transport, benchmark_key_expr,
-    completion_ns_plus, decode_message, encode_message, node_ids, settle_ms,
+    CHURN_TRAFFIC_INTERVAL, ChurnStats, DeliverySample, Scenario, TimeWindowNs, Transport,
+    benchmark_key_expr, decode_message, encode_message, node_ids, settle_ms,
 };
 
 #[derive(Debug, Default)]
@@ -30,7 +30,15 @@ struct ChurnTrafficMetrics {
     delivered_messages: u64,
     delivered_bytes: u64,
     latencies_ns: Vec<u128>,
+    delivery_samples: Vec<DeliverySample>,
     last_sequences: HashMap<String, u64>,
+}
+
+#[derive(Debug, Default)]
+struct SendSummary {
+    sent_messages: u64,
+    sent_bytes: u64,
+    send_failures: u64,
 }
 
 #[derive(Debug)]
@@ -159,12 +167,14 @@ async fn run_zenoh_mls_pubsub(config: &BenchConfig, payload: &[u8]) -> BenchResu
 
     let payload_owned = payload.to_vec();
     let total_messages = config.messages as u64;
-    let sent_messages = Arc::new(AtomicU64::new(0));
+    let attempted_messages = Arc::new(AtomicU64::new(0));
+    let last_successful_sequence_plus_one = Arc::new(AtomicU64::new(0));
 
     let send_started = Instant::now();
-    let sender_sent_messages = sent_messages.clone();
+    let sender_attempted_messages = attempted_messages.clone();
+    let sender_last_successful_sequence = last_successful_sequence_plus_one.clone();
     let sender_task = tokio::spawn(async move {
-        let mut offered_bytes = 0u64;
+        let mut summary = SendSummary::default();
 
         for sequence in 0..total_messages {
             let publisher_idx = (sequence as usize) % publishers.len();
@@ -174,26 +184,35 @@ async fn run_zenoh_mls_pubsub(config: &BenchConfig, payload: &[u8]) -> BenchResu
                 baseline.elapsed().as_nanos(),
                 &payload_owned,
             );
-            offered_bytes += encoded.len() as u64;
-            if let Err(err) = publishers[publisher_idx].put(encoded).await {
-                eprintln!(
-                    "[churn publisher={} sequence={}] publish failed: {}",
-                    publisher_idx, sequence, err
-                );
+            let encoded_len = encoded.len() as u64;
+            match publishers[publisher_idx].put(encoded).await {
+                Ok(()) => {
+                    summary.sent_messages += 1;
+                    summary.sent_bytes += encoded_len;
+                    sender_last_successful_sequence.store(sequence + 1, Ordering::Relaxed);
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[churn publisher={} sequence={}] publish failed: {}",
+                        publisher_idx, sequence, err
+                    );
+                    summary.send_failures += 1;
+                }
             }
-            sender_sent_messages.store(sequence + 1, Ordering::Relaxed);
+            sender_attempted_messages.store(sequence + 1, Ordering::Relaxed);
             if sequence + 1 < total_messages {
                 tokio::time::sleep(CHURN_TRAFFIC_INTERVAL).await;
             }
         }
 
-        offered_bytes
+        summary
     });
 
     let ops_key_expr = key_expr.clone();
     let ops_expected = active_expected.clone();
     let ops_metrics = metrics.clone();
-    let ops_sent_messages = sent_messages.clone();
+    let ops_attempted_messages = attempted_messages.clone();
+    let ops_last_successful_sequence = last_successful_sequence_plus_one.clone();
     let ops_task = tokio::spawn(async move {
         let mut churn = ChurnStats::default();
         if scheduled_members.is_empty() {
@@ -206,20 +225,21 @@ async fn run_zenoh_mls_pubsub(config: &BenchConfig, payload: &[u8]) -> BenchResu
 
         tokio::time::sleep(CHURN_MLS_OP_INTERVAL).await;
 
-        while ops_sent_messages.load(Ordering::Relaxed) < stop_at {
+        while ops_attempted_messages.load(Ordering::Relaxed) < stop_at {
             let members = select_member_batch(&scheduled_members, cursor, batch_size);
             cursor = (cursor + batch_size) % scheduled_members.len();
             run_churn_update_batch(
                 &mut churn,
                 &ops_key_expr,
                 members,
-                &ops_sent_messages,
+                baseline,
+                &ops_last_successful_sequence,
                 &ops_metrics,
                 &ops_expected,
             )
             .await;
 
-            if ops_sent_messages.load(Ordering::Relaxed) >= stop_at {
+            if ops_attempted_messages.load(Ordering::Relaxed) >= stop_at {
                 break;
             }
 
@@ -229,11 +249,14 @@ async fn run_zenoh_mls_pubsub(config: &BenchConfig, payload: &[u8]) -> BenchResu
         churn
     });
 
-    let offered_bytes = sender_task.await.unwrap();
+    let send_summary = sender_task.await.unwrap();
     let send_elapsed = send_started.elapsed();
     let churn = ops_task.await.unwrap();
 
-    if let Some(final_sequence) = total_messages.checked_sub(1) {
+    if let Some(final_sequence) = last_successful_sequence_plus_one
+        .load(Ordering::Relaxed)
+        .checked_sub(1)
+    {
         if wait_for_convergence(final_sequence, &metrics, &active_expected)
             .await
             .is_none()
@@ -257,13 +280,15 @@ async fn run_zenoh_mls_pubsub(config: &BenchConfig, payload: &[u8]) -> BenchResu
         .into_inner();
 
     BenchResult {
-        offered_messages: total_messages,
-        offered_bytes,
+        offered_messages: send_summary.sent_messages,
+        offered_bytes: send_summary.sent_bytes,
+        send_failures: send_summary.send_failures,
         delivered_messages: metrics.delivered_messages,
         delivered_bytes: metrics.delivered_bytes,
         send_elapsed,
         completion_elapsed,
         latencies_ns: metrics.latencies_ns,
+        delivery_samples: Some(metrics.delivery_samples),
         churn: Some(churn),
     }
 }
@@ -282,7 +307,8 @@ async fn run_churn_update_batch(
     churn: &mut ChurnStats,
     key_expr: &OwnedKeyExpr,
     members: Vec<ScheduledMember>,
-    sent_messages: &Arc<AtomicU64>,
+    baseline: Instant,
+    last_successful_sequence_plus_one: &Arc<AtomicU64>,
     metrics: &Arc<Mutex<ChurnTrafficMetrics>>,
     active_expected: &HashSet<String>,
 ) {
@@ -294,29 +320,66 @@ async fn run_churn_update_batch(
             .collect::<Vec<_>>()
             .join(", ")
     );
-    let key_expr = key_expr.clone();
+    let batch_started_ns = baseline.elapsed().as_nanos();
+    churn.self_updates.attempted += members.len() as u64;
 
-    run_churn_operation(
-        churn,
-        &label,
+    let results = join_all(members.into_iter().map(|member| {
+        let key_expr = key_expr.clone();
         async move {
-            let results = join_all(members.into_iter().map(|member| {
-                let key_expr = key_expr.clone();
-                async move { member.session.update_own_key_package(&key_expr).await }
-            }))
+            let result = tokio::time::timeout(
+                CHURN_OP_TIMEOUT,
+                member.session.update_own_key_package(&key_expr),
+            )
             .await;
-
-            for result in results {
-                result?;
-            }
-
-            Ok(())
-        },
-        sent_messages,
-        metrics,
-        active_expected,
-    )
+            (member.label, result)
+        }
+    }))
     .await;
+
+    let mut any_applied = false;
+    for (member_label, result) in results {
+        match result {
+            Ok(Ok(())) => {
+                any_applied = true;
+                churn.self_updates.applied += 1;
+            }
+            Ok(Err(err)) => {
+                eprintln!("[churn] self-update {member_label} failed: {err}");
+                churn.self_updates.failures += 1;
+            }
+            Err(_) => {
+                eprintln!(
+                    "[churn] self-update {member_label} timed out after {} ms",
+                    CHURN_OP_TIMEOUT.as_millis()
+                );
+                churn.self_updates.timeouts += 1;
+            }
+        }
+    }
+
+    let mut batch_end_ns = baseline.elapsed().as_nanos();
+    if any_applied {
+        if let Some(target_sequence) = last_successful_sequence_plus_one
+            .load(Ordering::Relaxed)
+            .checked_sub(1)
+        {
+            if wait_for_convergence(target_sequence, metrics, active_expected)
+                .await
+                .is_none()
+            {
+                eprintln!(
+                    "[churn] {label} applied but convergence timed out: {}",
+                    convergence_diagnostics(target_sequence, metrics, active_expected).await
+                );
+            }
+            batch_end_ns = baseline.elapsed().as_nanos();
+        }
+    }
+
+    churn.impact_windows_ns.push(TimeWindowNs {
+        start_ns: batch_started_ns,
+        end_ns: batch_end_ns.max(batch_started_ns),
+    });
 }
 
 fn spawn_churn_subscriber(
@@ -337,11 +400,16 @@ fn spawn_churn_subscriber(
                         Ok(ProcessedMessageContent::ApplicationMessage(app_msg)) => {
                             let bytes = app_msg.into_bytes();
                             let (_, sequence, sent_at_ns, _) = decode_message(bytes.as_slice());
-                            let latency_ns = baseline.elapsed().as_nanos().saturating_sub(sent_at_ns);
+                            let received_at_ns = baseline.elapsed().as_nanos();
+                            let latency_ns = received_at_ns.saturating_sub(sent_at_ns);
                             let mut guard = metrics.lock().await;
                             guard.delivered_messages += 1;
                             guard.delivered_bytes += bytes.len() as u64;
                             guard.latencies_ns.push(latency_ns);
+                            guard.delivery_samples.push(DeliverySample {
+                                received_at_ns,
+                                latency_ns,
+                            });
                             guard
                                 .last_sequences
                                 .entry(task_identity.clone())
@@ -372,53 +440,6 @@ fn spawn_churn_subscriber(
     });
 
     ChurnSubscriber { command_tx, task }
-}
-
-async fn run_churn_operation<F>(
-    churn: &mut ChurnStats,
-    label: &str,
-    operation: F,
-    sent_messages: &Arc<AtomicU64>,
-    metrics: &Arc<Mutex<ChurnTrafficMetrics>>,
-    active_expected: &HashSet<String>,
-) where
-    F: std::future::Future<Output = zenoh_mls::Result<()>>,
-{
-    let op_started = Instant::now();
-    let result = tokio::time::timeout(CHURN_OP_TIMEOUT, operation).await;
-    let completion_ns = op_started.elapsed().as_nanos();
-
-    match result {
-        Ok(Ok(())) => {
-            churn.completion_latencies_ns.push(completion_ns);
-            let target_sequence = sent_messages.load(Ordering::Relaxed).saturating_sub(1);
-            if let Some(recovery_ns) =
-                wait_for_convergence(target_sequence, metrics, active_expected).await
-            {
-                churn.successes += 1;
-                churn
-                    .recovery_latencies_ns
-                    .push(completion_ns_plus(completion_ns, recovery_ns));
-            } else {
-                eprintln!(
-                    "[churn] {label} completed but convergence timed out: {}",
-                    convergence_diagnostics(target_sequence, metrics, active_expected).await
-                );
-                churn.timeouts += 1;
-            }
-        }
-        Ok(Err(err)) => {
-            eprintln!("[churn] {label} failed: {err}");
-            churn.failures += 1;
-        }
-        Err(_) => {
-            eprintln!(
-                "[churn] {label} timed out after {} ms",
-                CHURN_OP_TIMEOUT.as_millis()
-            );
-            churn.timeouts += 1;
-        }
-    }
 }
 
 async fn wait_for_convergence(

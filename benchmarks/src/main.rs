@@ -5,8 +5,9 @@ mod steady;
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Command as ProcessCommand, Stdio},
-    time::{SystemTime, UNIX_EPOCH},
+    process::{Child, Command as ProcessCommand, Stdio},
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use comfy_table::{ContentArrangement, Table, presets::UTF8_FULL};
@@ -16,6 +17,9 @@ use common::{
     STEADY_SCENARIOS, SUBSCRIBERS, Scenario, TRANSPORTS, Topology, Transport,
 };
 use tracing_subscriber::EnvFilter;
+
+const MATRIX_CASE_TIMEOUT: Duration = Duration::from_secs(120);
+const MATRIX_CASE_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum MatrixSuite {
@@ -170,34 +174,19 @@ fn build_churn_matrix_configs() -> Vec<BenchConfig> {
 fn run_matrix_case(config: &BenchConfig) -> MatrixRow {
     let exe = std::env::current_exe().expect("failed to resolve current executable path");
     let case_json = serde_json::to_string(config).expect("failed to encode benchmark case");
-    let output = if config.scenario == Scenario::Churn {
-        ProcessCommand::new(exe)
-            .env(CASE_ENV, &case_json)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .expect("failed to execute matrix benchmark case subprocess")
-            .wait_with_output()
-            .expect("failed to wait for matrix benchmark case subprocess")
-    } else {
-        ProcessCommand::new(exe)
-            .env(CASE_ENV, &case_json)
-            .output()
-            .expect("failed to execute matrix benchmark case subprocess")
-    };
+    let child = ProcessCommand::new(exe)
+        .env(CASE_ENV, &case_json)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("failed to execute matrix benchmark case subprocess");
+    let output = wait_for_matrix_case(config, child);
 
     if !output.status.success() {
-        if config.scenario == Scenario::Churn {
-            panic!(
-                "matrix benchmark case failed\nstdout:\n{}\nstderr:\n<streamed to parent stderr>",
-                String::from_utf8_lossy(&output.stdout),
-            );
-        }
-
         panic!(
-            "matrix benchmark case failed\nstdout:\n{}\nstderr:\n{}",
+            "matrix benchmark case failed\nconfig: {}\nstdout:\n{}\nstderr:\n<streamed to parent stderr>",
+            case_json,
             String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr),
         );
     }
 
@@ -208,6 +197,37 @@ fn run_matrix_case(config: &BenchConfig) -> MatrixRow {
         .expect("matrix benchmark case did not produce a JSON result line");
 
     serde_json::from_str(json_line).expect("failed to decode matrix benchmark JSON result")
+}
+
+fn wait_for_matrix_case(config: &BenchConfig, mut child: Child) -> std::process::Output {
+    let started = std::time::Instant::now();
+
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                return child
+                    .wait_with_output()
+                    .expect("failed to wait for matrix benchmark case subprocess");
+            }
+            Ok(None) => {
+                if started.elapsed() >= MATRIX_CASE_TIMEOUT {
+                    let _ = child.kill();
+                    let output = child
+                        .wait_with_output()
+                        .expect("failed to collect timed out matrix benchmark case output");
+                    panic!(
+                        "matrix benchmark case timed out after {}s\nconfig: {}\nstdout:\n{}\nstderr:\n<streamed to parent stderr>",
+                        MATRIX_CASE_TIMEOUT.as_secs(),
+                        serde_json::to_string(config)
+                            .expect("failed to encode timed out benchmark case"),
+                        String::from_utf8_lossy(&output.stdout),
+                    );
+                }
+                thread::sleep(MATRIX_CASE_POLL_INTERVAL);
+            }
+            Err(err) => panic!("failed to poll matrix benchmark case subprocess: {err}"),
+        }
+    }
 }
 
 async fn run_benchmark(config: &BenchConfig) -> BenchResult {
@@ -281,24 +301,28 @@ fn print_churn_matrix_report(suite: MatrixSuite, rows: &[MatrixRow]) {
         "payload",
         "pubs",
         "subs",
-        "msgs",
+        "sent",
+        "recv",
+        "exp recv",
+        "lost",
+        "lost %",
+        "send fail",
         "send ms",
         "complete ms",
-        "offered msg/s",
-        "delivered msg/s",
-        "offered B/s",
-        "delivered B/s",
-        "p50 ms",
-        "p95 ms",
-        "p99 ms",
-        "max ms",
-        "churn ok",
-        "churn fail",
-        "churn to",
-        "op p50 ms",
-        "op p95 ms",
-        "rec p50 ms",
-        "rec p95 ms",
+        "upd att",
+        "upd ok",
+        "upd fail",
+        "upd to",
+        "ops s",
+        "idle s",
+        "ops msg/s",
+        "idle msg/s",
+        "thr Δ%",
+        "ops p50",
+        "ops p95",
+        "idle p50",
+        "idle p95",
+        "lat Δ%",
     ]);
 
     for row in rows {
@@ -308,24 +332,28 @@ fn print_churn_matrix_report(suite: MatrixSuite, rows: &[MatrixRow]) {
             row.payload_bytes.to_string(),
             row.publishers.to_string(),
             row.subscribers.to_string(),
-            row.messages.to_string(),
+            row.sent_messages.to_string(),
+            row.received_messages.to_string(),
+            row.expected_received_messages.to_string(),
+            row.lost_messages.to_string(),
+            format!("{:.2}", row.lost_message_pct),
+            row.send_failures.to_string(),
             format!("{:.3}", row.send_elapsed_s * 1_000.0),
             format!("{:.3}", row.completion_elapsed_s * 1_000.0),
-            format!("{:.2}", row.offered_msg_s),
-            format!("{:.2}", row.delivered_msg_s),
-            format!("{:.2}", row.offered_bytes_s),
-            format!("{:.2}", row.delivered_bytes_s),
-            format!("{:.3}", row.latency.p50_ms),
-            format!("{:.3}", row.latency.p95_ms),
-            format!("{:.3}", row.latency.p99_ms),
-            format!("{:.3}", row.latency.max_ms),
-            row.churn_successes.to_string(),
-            row.churn_failures.to_string(),
-            row.churn_timeouts.to_string(),
-            format!("{:.3}", row.churn_completion_p50_ms),
-            format!("{:.3}", row.churn_completion_p95_ms),
-            format!("{:.3}", row.churn_recovery_p50_ms),
-            format!("{:.3}", row.churn_recovery_p95_ms),
+            row.churn_self_update_attempted.to_string(),
+            row.churn_self_update_applied.to_string(),
+            row.churn_self_update_failures.to_string(),
+            row.churn_self_update_timeouts.to_string(),
+            format!("{:.3}", row.churn_impacted_time_s),
+            format!("{:.3}", row.churn_idle_time_s),
+            format!("{:.2}", row.churn_impacted_msg_s),
+            format!("{:.2}", row.churn_idle_msg_s),
+            format!("{:.2}", row.churn_throughput_delta_pct),
+            format!("{:.3}", row.churn_impacted_latency_p50_ms),
+            format!("{:.3}", row.churn_impacted_latency_p95_ms),
+            format!("{:.3}", row.churn_idle_latency_p50_ms),
+            format!("{:.3}", row.churn_idle_latency_p95_ms),
+            format!("{:.2}", row.churn_latency_p95_delta_pct),
         ]);
     }
 
@@ -393,35 +421,42 @@ fn steady_matrix_csv(rows: &[MatrixRow]) -> String {
 
 fn churn_matrix_csv(rows: &[MatrixRow]) -> String {
     let mut csv = String::from(
-        "scenario,transport,payload,pubs,subs,messages,send_s,complete_s,offered_msg_s,delivered_msg_s,offered_B_s,delivered_B_s,p50_ms,p95_ms,p99_ms,max_ms,churn_successes,churn_failures,churn_timeouts,churn_completion_p50_ms,churn_completion_p95_ms,churn_recovery_p50_ms,churn_recovery_p95_ms\n",
+        "scenario,transport,payload,pubs,subs,configured_messages,sent_messages,send_failures,expected_received_messages,received_messages,lost_messages,lost_message_pct,send_s,complete_s,sent_msg_s,received_msg_s,self_update_attempted,self_update_applied,self_update_failures,self_update_timeouts,ops_time_s,idle_time_s,ops_msg_s,idle_msg_s,throughput_delta_pct,ops_latency_p50_ms,ops_latency_p95_ms,idle_latency_p50_ms,idle_latency_p95_ms,latency_p95_delta_pct\n",
     );
 
     for row in rows {
         csv.push_str(&format!(
-            "{},{},{},{},{},{},{:.6},{:.6},{:.2},{:.2},{:.2},{:.2},{:.3},{:.3},{:.3},{:.3},{},{},{},{:.3},{:.3},{:.3},{:.3}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{:.2},{:.6},{:.6},{:.2},{:.2},{},{},{},{},{:.6},{:.6},{:.2},{:.2},{:.2},{:.3},{:.3},{:.3},{:.3},{:.2}\n",
             csv_escape(row.scenario.as_str()),
             csv_escape(row.transport.as_str()),
             row.payload_bytes,
             row.publishers,
             row.subscribers,
             row.messages,
+            row.sent_messages,
+            row.send_failures,
+            row.expected_received_messages,
+            row.received_messages,
+            row.lost_messages,
+            row.lost_message_pct,
             row.send_elapsed_s,
             row.completion_elapsed_s,
             row.offered_msg_s,
             row.delivered_msg_s,
-            row.offered_bytes_s,
-            row.delivered_bytes_s,
-            row.latency.p50_ms,
-            row.latency.p95_ms,
-            row.latency.p99_ms,
-            row.latency.max_ms,
-            row.churn_successes,
-            row.churn_failures,
-            row.churn_timeouts,
-            row.churn_completion_p50_ms,
-            row.churn_completion_p95_ms,
-            row.churn_recovery_p50_ms,
-            row.churn_recovery_p95_ms,
+            row.churn_self_update_attempted,
+            row.churn_self_update_applied,
+            row.churn_self_update_failures,
+            row.churn_self_update_timeouts,
+            row.churn_impacted_time_s,
+            row.churn_idle_time_s,
+            row.churn_impacted_msg_s,
+            row.churn_idle_msg_s,
+            row.churn_throughput_delta_pct,
+            row.churn_impacted_latency_p50_ms,
+            row.churn_impacted_latency_p95_ms,
+            row.churn_idle_latency_p50_ms,
+            row.churn_idle_latency_p95_ms,
+            row.churn_latency_p95_delta_pct,
         ));
     }
 

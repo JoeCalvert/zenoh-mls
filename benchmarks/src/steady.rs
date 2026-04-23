@@ -329,11 +329,13 @@ async fn run_sequential_zenoh_pubsub(config: &BenchConfig, payload: &[u8]) -> Be
     BenchResult {
         offered_messages: config.messages as u64,
         offered_bytes,
+        send_failures: 0,
         delivered_messages,
         delivered_bytes,
         send_elapsed: elapsed,
         completion_elapsed: elapsed,
         latencies_ns,
+        delivery_samples: None,
         churn: None,
     }
 }
@@ -442,11 +444,13 @@ async fn run_sequential_zenoh_mls_pubsub(config: &BenchConfig, payload: &[u8]) -
     BenchResult {
         offered_messages: config.messages as u64,
         offered_bytes,
+        send_failures: 0,
         delivered_messages,
         delivered_bytes,
         send_elapsed: elapsed,
         completion_elapsed: elapsed,
         latencies_ns,
+        delivery_samples: None,
         churn: None,
     }
 }
@@ -461,11 +465,13 @@ fn bench_result(
     BenchResult {
         offered_messages: config.messages as u64,
         offered_bytes,
+        send_failures: 0,
         delivered_messages: aggregate.delivered_messages,
         delivered_bytes: aggregate.delivered_bytes,
         send_elapsed,
         completion_elapsed,
         latencies_ns: aggregate.latencies_ns,
+        delivery_samples: None,
         churn: None,
     }
 }

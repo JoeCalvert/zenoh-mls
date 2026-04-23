@@ -1,7 +1,7 @@
 //! Concurrent pub/sub and group operation example.
 //!
-//! This example starts five Zenoh nodes in one process using config files:
-//! `sub1 -- pub1(membership service) -- sub3 -- pub2 -- sub2`
+//! This example starts five Zenoh nodes in one process with default config.
+//! `pub1` runs the membership service; the other four join as members.
 //!
 //! It exposes a small command set:
 //! - `/join`: concurrently join `sub1` and `sub2`
@@ -21,11 +21,6 @@ use util::{init_tracing, prompt_user};
 use zenoh_mls::{AllowAllAuthService, AuthService, MlsPublisher, MlsSession, MlsSubscriber};
 
 const KEY_EXPR: &str = "test/concurrent-pubsub";
-const PUB1_CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/topology/pub1.json5");
-const PUB2_CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/topology/pub2.json5");
-const SUB1_CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/topology/sub1.json5");
-const SUB2_CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/topology/sub2.json5");
-const SUB3_CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/topology/sub3.json5");
 const JOIN_RETRY_DELAY: Duration = Duration::from_millis(250);
 
 struct Node {
@@ -48,8 +43,8 @@ struct Example {
     key_expr: &'static zenoh::key_expr::OwnedKeyExpr,
 }
 
-async fn open_node(name: &'static str, config_path: &str) -> Node {
-    let (session, _) = util::open_session_with_config(name.to_string(), Some(config_path)).await;
+async fn open_node(name: &'static str) -> Node {
+    let (session, _) = util::open_session_with_identity(name.to_string()).await;
     let session = Box::leak(Box::new(session));
     Node { name, session }
 }
@@ -62,13 +57,11 @@ async fn build_example() -> Example {
     ));
     let auth_service: Arc<dyn AuthService> = Arc::new(AllowAllAuthService);
 
-    // Bootstrap order matters:
-    // pub1 creates the group, sub3 joins to bridge pub1<->pub2, then pub2 joins.
-    let sub1 = Box::leak(Box::new(open_node("sub1", SUB1_CONFIG).await));
-    let pub1 = Box::leak(Box::new(open_node("pub1", PUB1_CONFIG).await));
-    let sub3 = Box::leak(Box::new(open_node("sub3", SUB3_CONFIG).await));
-    let pub2 = Box::leak(Box::new(open_node("pub2", PUB2_CONFIG).await));
-    let sub2 = Box::leak(Box::new(open_node("sub2", SUB2_CONFIG).await));
+    let sub1 = Box::leak(Box::new(open_node("sub1").await));
+    let pub1 = Box::leak(Box::new(open_node("pub1").await));
+    let sub3 = Box::leak(Box::new(open_node("sub3").await));
+    let pub2 = Box::leak(Box::new(open_node("pub2").await));
+    let sub2 = Box::leak(Box::new(open_node("sub2").await));
 
     pub1.session
         .enable_mls(key_expr, auth_service)

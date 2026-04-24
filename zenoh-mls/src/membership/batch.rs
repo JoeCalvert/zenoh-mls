@@ -171,6 +171,15 @@ fn is_local_pending_proposal_error(err: &Error) -> bool {
     )
 }
 
+fn is_cannot_decrypt_own_message(err: &Error) -> bool {
+    matches!(
+        err,
+        Error::ProcessMessage(ProcessMessageError::ValidationError(
+            ValidationError::CannotDecryptOwnMessage
+        ))
+    )
+}
+
 impl BatchWorker {
     async fn run(mut self) {
         while let Some(command) = self.receiver.recv().await {
@@ -453,7 +462,12 @@ impl BatchWorker {
         {
             Ok(processed_message) => processed_message,
             Err(err) => {
-                if locally_originated && is_local_pending_proposal_error(&err) {
+                let local_private_pending_proposal =
+                    is_cannot_decrypt_own_message(&err) && self.group.has_pending_proposals().await;
+
+                if (locally_originated && is_local_pending_proposal_error(&err))
+                    || local_private_pending_proposal
+                {
                     tracing::debug!(
                         error = %err,
                         "using locally queued proposal for membership request after local proposal processing error"

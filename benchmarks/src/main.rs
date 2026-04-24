@@ -1,5 +1,6 @@
 mod churn;
 mod common;
+mod overhead;
 mod steady;
 
 use std::{
@@ -25,6 +26,7 @@ const MATRIX_CASE_POLL_INTERVAL: Duration = Duration::from_millis(100);
 enum MatrixSuite {
     Steady,
     Churn,
+    Overhead,
 }
 
 impl MatrixSuite {
@@ -34,10 +36,13 @@ impl MatrixSuite {
         match args.as_slice() {
             [suite] if suite == "steady" => Self::Steady,
             [suite] if suite == "churn" => Self::Churn,
+            [suite] if suite == "overhead" => Self::Overhead,
             [flag] if flag == "--steady" => Self::Steady,
             [flag] if flag == "--churn" => Self::Churn,
+            [flag] if flag == "--overhead" => Self::Overhead,
             [flag, suite] if flag == "--suite" && suite == "steady" => Self::Steady,
             [flag, suite] if flag == "--suite" && suite == "churn" => Self::Churn,
+            [flag, suite] if flag == "--suite" && suite == "overhead" => Self::Overhead,
             [flag] if flag == "-h" || flag == "--help" => print_usage_and_exit(0),
             _ => print_usage_and_exit(2),
         }
@@ -47,12 +52,13 @@ impl MatrixSuite {
         match self {
             Self::Steady => "Steady Benchmark Matrix Report",
             Self::Churn => "Churn Benchmark Report",
+            Self::Overhead => "Message Overhead Report",
         }
     }
 }
 
 fn print_usage_and_exit(code: i32) -> ! {
-    let usage = "Usage: benchmarks <steady|churn>\n       benchmarks --suite <steady|churn>\n       benchmarks <--steady|--churn>";
+    let usage = "Usage: benchmarks <steady|churn|overhead>\n       benchmarks --suite <steady|churn|overhead>\n       benchmarks <--steady|--churn|--overhead>";
 
     if code == 0 {
         println!("{usage}");
@@ -91,6 +97,11 @@ fn init_case_logging(scenario: Scenario) {
 }
 
 async fn run_matrix(suite: MatrixSuite) {
+    if suite == MatrixSuite::Overhead {
+        run_overhead_suite().await;
+        return;
+    }
+
     let configs = build_matrix_configs(suite);
     let total = configs.len();
     let mut rows = Vec::with_capacity(total);
@@ -118,9 +129,24 @@ async fn run_matrix(suite: MatrixSuite) {
     let csv_path = PathBuf::from(CSV_OUTPUT_DIR).join(match suite {
         MatrixSuite::Steady => format!("steady-benchmark-matrix-{timestamp}.csv"),
         MatrixSuite::Churn => format!("churn-benchmark-{timestamp}.csv"),
+        MatrixSuite::Overhead => unreachable!(),
     });
     write_matrix_csv(suite, &csv_path, &rows);
     print_matrix_report(suite, &rows);
+    println!("CSV written to {}", csv_path.display());
+}
+
+async fn run_overhead_suite() {
+    let rows = overhead::run().await;
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let csv_path = PathBuf::from(CSV_OUTPUT_DIR).join(format!("message-overhead-{timestamp}.csv"));
+
+    ensure_csv_output_dir(&csv_path);
+    fs::write(&csv_path, overhead_csv(&rows)).expect("failed to write overhead CSV output");
+    print_overhead_report(MatrixSuite::Overhead, &rows);
     println!("CSV written to {}", csv_path.display());
 }
 
@@ -128,6 +154,7 @@ fn build_matrix_configs(suite: MatrixSuite) -> Vec<BenchConfig> {
     match suite {
         MatrixSuite::Steady => build_steady_matrix_configs(),
         MatrixSuite::Churn => build_churn_matrix_configs(),
+        MatrixSuite::Overhead => unreachable!(),
     }
 }
 
@@ -243,6 +270,7 @@ fn print_matrix_report(suite: MatrixSuite, rows: &[MatrixRow]) {
     match suite {
         MatrixSuite::Steady => print_steady_matrix_report(suite, rows),
         MatrixSuite::Churn => print_churn_matrix_report(suite, rows),
+        MatrixSuite::Overhead => unreachable!(),
     }
 }
 
@@ -362,6 +390,37 @@ fn print_churn_matrix_report(suite: MatrixSuite, rows: &[MatrixRow]) {
     println!("{table}");
 }
 
+fn print_overhead_report(suite: MatrixSuite, rows: &[overhead::OverheadRow]) {
+    let mut table = new_report_table();
+    table.set_header(vec![
+        "payload",
+        "plain zenoh B",
+        "MLS avg B",
+        "MLS min B",
+        "MLS max B",
+        "overhead B",
+        "overhead %",
+        "samples",
+    ]);
+
+    for row in rows {
+        table.add_row(vec![
+            row.payload_bytes.to_string(),
+            row.plain_zenoh_bytes.to_string(),
+            format!("{:.2}", row.mls_ciphertext_avg_bytes),
+            row.mls_ciphertext_min_bytes.to_string(),
+            row.mls_ciphertext_max_bytes.to_string(),
+            format!("{:.2}", row.overhead_avg_bytes),
+            format!("{:.2}", row.overhead_pct),
+            row.samples.to_string(),
+        ]);
+    }
+
+    println!();
+    println!("=== {} ===", suite.report_title());
+    println!("{table}");
+}
+
 fn new_report_table() -> Table {
     let mut table = Table::new();
     table.load_preset(UTF8_FULL);
@@ -375,6 +434,7 @@ fn write_matrix_csv(suite: MatrixSuite, path: &Path, rows: &[MatrixRow]) {
     let csv = match suite {
         MatrixSuite::Steady => steady_matrix_csv(rows),
         MatrixSuite::Churn => churn_matrix_csv(rows),
+        MatrixSuite::Overhead => unreachable!(),
     };
 
     fs::write(path, csv).expect("failed to write benchmark CSV output");
@@ -413,6 +473,28 @@ fn steady_matrix_csv(rows: &[MatrixRow]) -> String {
             row.latency.p95_ms,
             row.latency.p99_ms,
             row.latency.max_ms,
+        ));
+    }
+
+    csv
+}
+
+fn overhead_csv(rows: &[overhead::OverheadRow]) -> String {
+    let mut csv = String::from(
+        "payload,plain_zenoh_B,mls_ciphertext_avg_B,mls_ciphertext_min_B,mls_ciphertext_max_B,overhead_avg_B,overhead_pct,samples\n",
+    );
+
+    for row in rows {
+        csv.push_str(&format!(
+            "{},{},{:.2},{},{},{:.2},{:.2},{}\n",
+            row.payload_bytes,
+            row.plain_zenoh_bytes,
+            row.mls_ciphertext_avg_bytes,
+            row.mls_ciphertext_min_bytes,
+            row.mls_ciphertext_max_bytes,
+            row.overhead_avg_bytes,
+            row.overhead_pct,
+            row.samples,
         ));
     }
 

@@ -11,8 +11,10 @@
 mod util;
 
 use std::io::{self, BufRead, Write};
-use util::{build_auth_service, init_tracing, open_session, prompt_key_expr_with_default};
+use std::sync::Arc;
+use util::{init_tracing, open_session, prompt_key_expr_with_default};
 use zenoh::key_expr::OwnedKeyExpr;
+use zenoh_mls::AllowAllAuthService;
 
 #[tokio::main]
 async fn main() {
@@ -23,7 +25,7 @@ async fn main() {
     let key_expr: OwnedKeyExpr =
         prompt_key_expr_with_default("Enter key expression to publish on [test]: ", "test");
     let (session, auth_data) = open_session("Enter your identity (e.g., 'alice'): ").await;
-    let authentication_service = build_auth_service();
+    let authentication_service = Arc::new(AllowAllAuthService);
 
     // enable MLS in the group
     session
